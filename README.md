@@ -2,7 +2,7 @@
 
 Native desktop frontend for [oadec](https://github.com/blast1see/oadec), an independent object-audio decoder by blast1see. Built in C++17 and Qt 6 Widgets, with a graphite interface. Not affiliated with Dolby Laboratories.
 
-**Early preview (0.1.0).** Command generation has unit tests. Native application builds, real Atmos exports and compatibility with individual Dolby/DAW versions must be validated; no equivalent-to-master guarantee.
+**Preview (0.2.0).** Native packages include the decoder, FFmpeg and FFprobe. Command generation and a synthetic E-AC-3 → PCM round-trip are tested in CI. Real Atmos exports and compatibility with individual Dolby/DAW versions must still be validated; no equivalent-to-master guarantee.
 
 ## What it does
 
@@ -13,12 +13,23 @@ Native desktop frontend for [oadec](https://github.com/blast1see/oadec), an inde
 - Export ADM BWF, DAMF, speaker renders (2.0 through 9.1.6), or PCM channel presentations.
 - Select PCM container, bit depth, split mono, and DAMF frame rate. Show per-stage progress, support sequential batches and cancellation.
 - Save source info, engine reports, metadata loss reports for ADM/DAMF, and activity logs alongside outputs. A unique subfolder per job protects existing exports. Unsuccessful and interrupted jobs retain an INCOMPLETE marker; inspect before using.
+- **Same as source**: save each export into its own new subfolder alongside that source, including mixed-directory batches. When unchecked, use the selected output directory.
 
-## External engines
+## Download and use
 
-OADEC GUI runs independent executables, not an embedded decoder. Install a recent oadec release supporting `--events`, `--report`, `--loss-report`, `--split-mono` and `--bext` from the [upstream releases](https://github.com/blast1see/oadec/releases). Install FFmpeg/FFprobe from your preferred trusted distribution. The application searches PATH (plus standard Homebrew locations on macOS and the application directory); use **Tools / Settings** to select executables explicitly.
+Download the appropriate ZIP from the [GitHub Actions artifacts](https://github.com/SlyLaM/OADEC-GUI/actions) of a successful build:
 
-The first release does not bundle, download, install, or alter the engines or bypass Gatekeeper. Verify the upstream checksum and follow your normal software-security process. macOS Intel requires a separately built compatible oadec engine if upstream has no binary. The app currently accepts native TrueHD/MLP, AC-3 and E-AC-3; no AC-4, audio encoding, protected streams or Dolby proprietary decoder is included.
+- macOS Apple Silicon: `OADEC-GUI-macOS-arm64`
+- macOS Intel: `OADEC-GUI-macOS-x64` (built after both primary platform CI jobs are green)
+- Windows 64-bit: `OADEC-GUI-Windows-x64`
+
+Extract the whole archive. Launch **OADEC-GUI.app** on macOS or **OADEC-GUI.exe** on Windows. The packages contain Qt runtime libraries, the native oadec 0.21.0 decoder, and FFmpeg/FFprobe 8.0.3. macOS helpers are inside the .app; Windows helpers are in the sibling `tools/` folder. No separate audio tool installation or PATH configuration is needed. macOS builds are ad-hoc signed, not Apple-notarized. Use the usual OS software-verification and approval workflow for unsigned/not-notarized software.
+
+The default executable lookup prefers the bundled tools. If desired, use **Tools / Settings** to explicitly select alternate compatible binaries. Source builds without the bundled tools can fall back to PATH or standard Homebrew locations. No engine downloads or installation occur at application runtime.
+
+This project includes no DRM handling, AC-4 decoder, Dolby proprietary decoder or audio encoding workflow. The pinned third-party source and notices are placed in each distribution's `sources/` folder; see NOTICE.md.
+
+## Build from source
 
 ### macOS
 
@@ -42,7 +53,7 @@ ctest --test-dir build -C Release --output-on-failure
 & .\build\Release\OADEC-GUI.exe
 ```
 
-Use `macdeployqt` / `windeployqt` to package Qt for standalone machines. CI creates unsigned app / executable bundles with Qt runtime; install the external engines separately.
+To reproduce the complete package, follow .github/workflows/build.yml and .github/actions/bundle-tools/action.yml. CI builds pinned engines from source, verifies their native architecture and tests the actual bundled programs. It caches the engines per operating system/architecture to avoid rebuilding unchanged source.
 
 ### Command tests (no Qt required)
 
@@ -60,4 +71,4 @@ Prefer DAMF for testing in the Dolby Atmos Renderer, and test ADM import in Pro 
 
 ## License and attribution
 
-This frontend is released under GPL-3.0-only. See LICENSE. The independent upstream oadec engine is GPL-3.0-only and credited to [blast1see/oadec](https://github.com/blast1see/oadec). FFmpeg and Qt are separate projects under their respective licenses. Distributions that bundle external executables must comply with the applicable terms and source obligations; this project does not bundle them. Qt runtime packages used by the builds are subject to Qt's applicable open-source license requirements.
+This frontend is released under GPL-3.0-only. See LICENSE. The independent upstream oadec engine is GPL-3.0-only and credited to [blast1see/oadec](https://github.com/blast1see/oadec). Bundled oadec, FFmpeg and Qt remain separate projects under their respective licenses. See third-party/NOTICE.md and the supplied source archives and license terms.

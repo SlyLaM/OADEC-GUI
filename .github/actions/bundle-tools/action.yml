@@ -1,0 +1,66 @@
+name: Build bundled audio engines
+description: Build pinned oadec and LGPL FFmpeg executables and collect corresponding sources.
+runs:
+  using: composite
+  steps:
+    - name: Cache pinned standalone binaries and source archives
+      uses: actions/cache@v4
+      id: engine-cache
+      with:
+        path: |
+          bundled-tools
+          bundled-sources
+        key: engines-v2-macos12-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-oadec.sh', 'scripts/build-ffmpeg.sh', '.github/actions/bundle-tools/action.yml') }}
+    - name: Keep upstream source files in their original line endings on Windows
+      if: runner.os == 'Windows' && steps.engine-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: git config --global core.autocrlf false
+    - uses: actions/checkout@v4
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      with:
+        repository: blast1see/oadec
+        ref: e99b48296edc7129fe2e387522574b217942ebec
+        path: _deps/oadec
+        persist-credentials: false
+    - uses: actions/checkout@v4
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      with:
+        repository: FFmpeg/FFmpeg
+        ref: 8ae0b34901ba60a802f183ee75a250a9fc3e09a5
+        path: _deps/ffmpeg
+        persist-credentials: false
+    - name: Build oadec 0.21.0 and collect sources
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-oadec.sh
+    - name: Archive pinned FFmpeg source before building
+      if: steps.engine-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(git -C _deps/ffmpeg rev-parse HEAD)" = "8ae0b34901ba60a802f183ee75a250a9fc3e09a5"
+        git -C _deps/ffmpeg archive --format=tar.gz --prefix=ffmpeg-8.0.3/ HEAD > bundled-sources/ffmpeg-8.0.3.tar.gz
+    - name: Set up native Windows FFmpeg toolchain
+      if: runner.os == 'Windows' && steps.engine-cache.outputs.cache-hit != 'true'
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: UCRT64
+        update: false
+        install: >-
+          make
+          mingw-w64-ucrt-x86_64-gcc
+          mingw-w64-ucrt-x86_64-pkgconf
+    - name: Build FFmpeg on macOS
+      if: runner.os == 'macOS' && steps.engine-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-ffmpeg.sh
+    - name: Build FFmpeg on Windows
+      if: runner.os == 'Windows' && steps.engine-cache.outputs.cache-hit != 'true'
+      shell: msys2 {0}
+      run: bash scripts/build-ffmpeg.sh
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Test bundled tools together on a generated E-AC-3 fixture
+      shell: bash
+      run: python scripts/test-bundled-tools.py bundled-tools

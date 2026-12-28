@@ -8,7 +8,7 @@ int main(int argc,char** argv) {
     QApplication app(argc,argv);
     app.setApplicationName("OADEC GUI");
     app.setOrganizationName("SlyLaM");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion("0.2.0");
     app.setStyle(QStyleFactory::create("Fusion"));
     QPalette p;
     p.setColor(QPalette::Window,QColor("#1c2026"));
@@ -38,7 +38,10 @@ int main(int argc,char** argv) {
       QProgressBar::chunk { background:#2598ad; border-radius:3px; }
     )");
     Window window;
+    if(app.arguments().contains("--verify-bundled-tools")) return window.verifyBundledTools()?0:1;
+    const bool smoke=app.arguments().contains("--smoke-test");
+    if(smoke && !window.verifyOutputMode()) return 2;
     window.show();
-    if(app.arguments().contains("--smoke-test")) QTimer::singleShot(300,&app,&QApplication::quit);
+    if(smoke) QTimer::singleShot(300,&app,&QApplication::quit);
     return app.exec();
 }

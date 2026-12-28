@@ -5,3 +5,6 @@ CMakeUserPresets.json
 .DS_Store
 
 /build-core/
+/_deps/
+/bundled-tools/
+/bundled-sources/

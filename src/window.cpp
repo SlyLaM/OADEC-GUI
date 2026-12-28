@@ -39,7 +39,7 @@ QTableWidgetItem* cell(const QString& s) {
 }
 }
 Window::Window(QWidget* parent):QMainWindow(parent) {
-    setWindowTitle("OADEC GUI  •  0.1.0");
+    setWindowTitle("OADEC GUI  •  0.2.0");
     setMinimumSize(860,650); resize(1080,820); setAcceptDrops(true);
     auto* central=new QWidget; setCentralWidget(central);
     auto* root=new QVBoxLayout(central); root->setContentsMargins(20,16,20,16); root->setSpacing(10);
@@ -56,7 +56,7 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
     const QStringList names={"oadec","ffmpeg","ffprobe"};
     const QList<QLineEdit*> fields={engine,ffmpeg,ffprobe};
     for(int i=0;i<3;i++) {
-        settings->addWidget(label(names[i]),i,0); fields[i]->setPlaceholderText("Auto-detect on PATH");
+        settings->addWidget(label(names[i]),i,0); fields[i]->setPlaceholderText("Use bundled tool (or PATH fallback)");
         settings->addWidget(fields[i],i,1); auto* b=new QPushButton("Browse…"); settings->addWidget(b,i,2);
         connect(b,&QPushButton::clicked,this,[this,f=fields[i]]{chooseTool(f);});
     }
@@ -110,10 +110,31 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
 
     auto* outrow=new QHBoxLayout;outrow->addWidget(label("Output directory"));
     output=new QLineEdit(saved.value("output",QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath("Atmos Exports")).toString());
-    outrow->addWidget(output,1);auto* browse=new QPushButton("Browse…");outrow->addWidget(browse);
+    outrow->addWidget(output,1);browseOutput=new QPushButton("Browse…");outrow->addWidget(browseOutput);
     openOutput=new QPushButton("Open");outrow->addWidget(openOutput);root->addLayout(outrow);
-    connect(browse,&QPushButton::clicked,this,[this]{if(batch || stage!=Stage::Idle)return;auto d=QFileDialog::getExistingDirectory(this,"Output directory",output->text());if(!d.isEmpty())output->setText(d);});
-    connect(openOutput,&QPushButton::clicked,this,[this]{if(QDir(output->text()).exists()) QDesktopServices::openUrl(QUrl::fromLocalFile(QDir(output->text()).absolutePath()));});
+    sameAsSource=new QCheckBox("Same as source");
+    sameAsSource->setChecked(saved.value("sameAsSource",false).toBool());
+    sameAsSource->setToolTip("Create a separate export folder next to each source file, including when processing a batch.");
+    root->addWidget(sameAsSource);
+    connect(sameAsSource,&QCheckBox::toggled,this,[this]{
+        updateOutputControls(batch||stage!=Stage::Idle);
+        saveSettings();
+    });
+    connect(browseOutput,&QPushButton::clicked,this,[this]{
+        if(batch || stage!=Stage::Idle || sameAsSource->isChecked())return;
+        auto d=QFileDialog::getExistingDirectory(this,"Output directory",output->text());if(!d.isEmpty())output->setText(d);
+    });
+    connect(openOutput,&QPushButton::clicked,this,[this]{
+        QString selected;
+        if(sameAsSource->isChecked()){
+            int r=table->currentRow();if(r<0 && table->rowCount()>0)r=0;
+            if(r<0 || !table->item(r,0)){QMessageBox::information(this,"No source selected","Add or select a source file first.");return;}
+            selected=table->item(r,0)->data(Qt::UserRole).toString();
+        }
+        auto dir=outputRootFor(selected);
+        if(!dir.isEmpty()&&QDir(dir).exists())QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        else QMessageBox::information(this,"Output directory","The selected output directory does not exist yet.");
+    });
     auto* buttons=new QHBoxLayout;status=label("Ready");buttons->addWidget(status,1);
     cancel=new QPushButton("Cancel");start=new QPushButton("Decode & Export");start->setObjectName("decode");buttons->addWidget(cancel);buttons->addWidget(start);
     root->addLayout(buttons);progress=new QProgressBar;progress->setRange(0,100);progress->setValue(0);root->addWidget(progress);
@@ -133,21 +154,72 @@ void Window::chooseTool(QLineEdit* field) {
     auto p=QFileDialog::getOpenFileName(this,"Locate executable",field->text());
     if(!p.isEmpty()) {field->setText(p);saveSettings();}
 }
+QString Window::bundledTool(const QString& name) const {
+    const QDir appDir(QCoreApplication::applicationDirPath());
+    QStringList dirs;
+#ifdef Q_OS_MACOS
+    dirs << appDir.absoluteFilePath("../Helpers");
+#endif
+    dirs << appDir.absoluteFilePath("tools") << appDir.absolutePath();
+    return QStandardPaths::findExecutable(name,dirs);
+}
 QString Window::resolved(const QLineEdit* field,const QString& name) const {
     if(!field->text().trimmed().isEmpty()) {
         QFileInfo fi(field->text().trimmed());
         return fi.isFile()&&fi.isExecutable()?fi.absoluteFilePath():QString();
     }
+    auto bundled=bundledTool(name);
+    if(!bundled.isEmpty())return bundled;
     auto path=QStandardPaths::findExecutable(name);
     if(!path.isEmpty())return path;
-    QStringList dirs={QCoreApplication::applicationDirPath(),"/opt/homebrew/bin","/usr/local/bin","/usr/bin"};
-#ifdef Q_OS_WIN
-    dirs.prepend(QDir(QCoreApplication::applicationDirPath()).filePath("tools"));
-#endif
-    return QStandardPaths::findExecutable(name,dirs);
+    return QStandardPaths::findExecutable(name,{"/opt/homebrew/bin","/usr/local/bin","/usr/bin"});
+}
+bool Window::verifyBundledTools() const {
+    for(const auto& name:QStringList{"oadec","ffmpeg","ffprobe"}){
+        auto executable=bundledTool(name);
+        if(executable.isEmpty()){qCritical()<<"Missing bundled"<<name;return false;}
+        QProcess check;
+        check.start(executable,{name=="oadec"?"--version":"-version"});
+        if(!check.waitForStarted(5000)||!check.waitForFinished(20000)||
+            check.exitStatus()!=QProcess::NormalExit||check.exitCode()!=0){
+            qCritical()<<"Bundled tool failed:"<<executable<<check.errorString()<<check.readAllStandardError();return false;
+        }
+        qInfo()<<executable<<check.readAllStandardOutput().split('\n').value(0);
+    }
+    return true;
+}
+bool Window::verifyOutputMode(){
+    // Smoke test for mixed-directory batches and manual destination fallback.
+    QTemporaryDir dir;
+    if(!dir.isValid())return false;
+    const auto sourceA=dir.filePath("Source A/file.mkv");
+    const auto sourceB=dir.filePath("Source B/file.ec3");
+    const bool original=sameAsSource->isChecked();
+    const QSignalBlocker block(sameAsSource);
+    sameAsSource->setChecked(true);updateOutputControls(false);
+    const bool automatic=outputRootFor(sourceA)==QFileInfo(sourceA).absolutePath()
+        && outputRootFor(sourceB)==QFileInfo(sourceB).absolutePath()
+        && outputRootFor(sourceA)!=outputRootFor(sourceB)
+        && !output->isEnabled() && !browseOutput->isEnabled();
+    sameAsSource->setChecked(false);updateOutputControls(false);
+    const bool manual=outputRootFor(sourceA)==outputRootFor(sourceB)
+        && output->isEnabled() && browseOutput->isEnabled();
+    sameAsSource->setChecked(original);updateOutputControls(false);
+    return automatic&&manual;
 }
 void Window::saveSettings(){
-    QSettings s;s.setValue("engine",engine->text());s.setValue("ffmpeg",ffmpeg->text());s.setValue("ffprobe",ffprobe->text());s.setValue("output",output->text());
+    QSettings s;s.setValue("engine",engine->text());s.setValue("ffmpeg",ffmpeg->text());s.setValue("ffprobe",ffprobe->text());
+    s.setValue("output",output->text());s.setValue("sameAsSource",sameAsSource->isChecked());
+}
+void Window::updateOutputControls(bool busy){
+    sameAsSource->setEnabled(!busy);
+    output->setEnabled(!busy&&!sameAsSource->isChecked());
+    browseOutput->setEnabled(!busy&&!sameAsSource->isChecked());
+}
+QString Window::outputRootFor(const QString& input) const {
+    if(sameAsSource->isChecked())
+        return input.isEmpty()?QString():QFileInfo(input).absolutePath();
+    return output->text().trimmed().isEmpty()?QString():QDir(output->text()).absolutePath();
 }
 void Window::updateOptions(){
     bool pcm=mode->currentIndex()>=2;
@@ -160,7 +232,7 @@ void Window::updateOptions(){
 void Window::setBusy(bool busy) {
     add->setEnabled(!busy);remove->setEnabled(!busy);table->setEnabled(!busy);
     start->setEnabled(!busy && table->rowCount()>0);cancel->setEnabled(busy && !stopping);
-    mode->setEnabled(!busy); output->setEnabled(!busy); toolsButton->setEnabled(!busy);
+    mode->setEnabled(!busy); updateOutputControls(busy); toolsButton->setEnabled(!busy);
     engine->setEnabled(!busy);ffmpeg->setEnabled(!busy);ffprobe->setEnabled(!busy);
     verifyFirst->setEnabled(!busy);
     if(busy) {settingsPanel->hide();layout->setEnabled(false);sample->setEnabled(false);container->setEnabled(false);mono->setEnabled(false);bwf->setEnabled(false);fps->setEnabled(false);presentation->setEnabled(false);}
@@ -235,7 +307,7 @@ void Window::setupTracks(){
 void Window::startBatch(){
     if(stage!=Stage::Idle||batch)return;
     if(resolved(engine,"oadec").isEmpty()){settingsPanel->show();QMessageBox::warning(this,"OADEC not found","Install the oadec executable or select it in Tools / Settings.");return;}
-    if(output->text().trimmed().isEmpty()||!QDir().mkpath(QDir(output->text()).absolutePath())){
+    if(!sameAsSource->isChecked()&&(outputRootFor({}).isEmpty()||!QDir().mkpath(outputRootFor({})))){
         QMessageBox::warning(this,"Output directory","Choose a writable output directory.");return;
     }
     options.mode=static_cast<oa::Mode>(mode->currentIndex());options.layout=utf8(layout->currentText());
@@ -252,7 +324,9 @@ QString Window::makeOutputDir() const {
     base.replace(QRegularExpression("[^\\p{L}\\p{N}_. -]"),"_");base=base.left(100).trimmed();
     while(base.endsWith('.')||base.endsWith(' '))base.chop(1);
     if(base.isEmpty())base="source";
-    QDir dest(QDir(output->text()).absolutePath());
+    const auto root=outputRootFor(source);
+    if(root.isEmpty()||!QDir(root).exists())return {};
+    QDir dest(root);
     auto prefix=base+(stream>=0?QString("_a%1").arg(stream):"")+"_OADEC_"+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss");
     for(int j=0;j<1000;j++){
         auto name=prefix+(j?QString("_%1").arg(j):"");

@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+# Qt 6.8 supports macOS 12 and newer; keep target compatible with older Intel Macs.
+env:
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
@@ -21,7 +29,7 @@ jobs:
             name: Windows-x64
             qt_arch: win64_msvc2022_64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: jurplel/install-qt-action@v4
@@ -35,30 +43,15 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Command tests
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: macOS smoke test and package
+      - uses: ./.github/actions/bundle-tools
+      - name: macOS package (includes all audio engines)
         if: runner.os == 'macOS'
         shell: bash
-        run: |
-          QT_QPA_PLATFORM=offscreen build/OADEC-GUI.app/Contents/MacOS/OADEC-GUI --smoke-test
-          mkdir -p dist
-          cp -R build/OADEC-GUI.app dist/
-          macdeployqt dist/OADEC-GUI.app
-          cp README.md LICENSE dist/
-          ditto -c -k --keepParent dist OADEC-GUI-${{ matrix.name }}.zip
-      - name: Windows smoke test and package
+        run: bash scripts/package-macos.sh macOS-arm64 arm64
+      - name: Windows package (includes all audio engines)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $env:QT_QPA_PLATFORM = "offscreen"
-          $exe = Resolve-Path "build/Release/OADEC-GUI.exe"
-          $app = Start-Process -FilePath $exe -ArgumentList "--smoke-test" -Wait -PassThru
-          if ($app.ExitCode -ne 0) { exit $app.ExitCode }
-          New-Item -ItemType Directory -Force dist
-          Copy-Item $exe dist/
-          windeployqt --release --no-translations dist/OADEC-GUI.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item README.md,LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath OADEC-GUI-${{ matrix.name }}.zip
+        run: ./scripts/package-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: OADEC-GUI-${{ matrix.name }}
@@ -70,7 +63,7 @@ jobs:
     needs: build
     if: ${{ success() }}
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: jurplel/install-qt-action@v4
@@ -84,17 +77,10 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Command tests
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Verify Intel architecture and package
+      - uses: ./.github/actions/bundle-tools
+      - name: Intel package (includes all audio engines)
         shell: bash
-        run: |
-          set -euo pipefail
-          test "$(lipo -archs build/OADEC-GUI.app/Contents/MacOS/OADEC-GUI)" = "x86_64"
-          QT_QPA_PLATFORM=offscreen build/OADEC-GUI.app/Contents/MacOS/OADEC-GUI --smoke-test
-          mkdir -p dist
-          cp -R build/OADEC-GUI.app dist/
-          macdeployqt dist/OADEC-GUI.app
-          cp README.md LICENSE dist/
-          ditto -c -k --keepParent dist OADEC-GUI-macOS-x64.zip
+        run: bash scripts/package-macos.sh macOS-x64 x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: OADEC-GUI-macOS-x64
