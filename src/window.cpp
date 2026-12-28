@@ -1,0 +1,392 @@
+#include "window.h"
+#include <QtWidgets>
+#include <QDesktopServices>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QCloseEvent>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QStandardPaths>
+#include <algorithm>
+#include <exception>
+
+namespace {
+constexpr int CodecRole=Qt::UserRole+1, DurationRole=Qt::UserRole+2;
+std::string utf8(const QString& s) { return s.toUtf8().toStdString(); }
+QStringList strings(const oa::Args& args) {
+    QStringList out;
+    for(const auto& s:args) out << QString::fromUtf8(s.data(),qsizetype(s.size()));
+    return out;
+}
+QString rawCodec(const QString& path) {
+    const auto ext=QFileInfo(path).suffix().toLower();
+    if(ext=="thd" || ext=="truehd") return "truehd";
+    if(ext=="ec3" || ext=="eac3") return "eac3";
+    if(ext=="ac3" || ext=="mlp") return ext;
+    return {};
+}
+double number(const QJsonValue& v) { return v.isString()?v.toString().toDouble():v.toDouble(); }
+void writeText(const QString& p,const QByteArray& data) {
+    QSaveFile f(p);
+    if(f.open(QIODevice::WriteOnly) && f.write(data)==data.size()) f.commit();
+}
+QLabel* label(const QString& s) {
+    auto* l=new QLabel(s); l->setStyleSheet("color:#9faeba;"); return l;
+}
+QTableWidgetItem* cell(const QString& s) {
+    auto* i=new QTableWidgetItem(s); i->setFlags(i->flags() & ~Qt::ItemIsEditable); return i;
+}
+}
+Window::Window(QWidget* parent):QMainWindow(parent) {
+    setWindowTitle("OADEC GUI  •  0.1.0");
+    setMinimumSize(860,650); resize(1080,820); setAcceptDrops(true);
+    auto* central=new QWidget; setCentralWidget(central);
+    auto* root=new QVBoxLayout(central); root->setContentsMargins(20,16,20,16); root->setSpacing(10);
+    auto* heading=new QHBoxLayout;
+    auto* name=new QLabel("OADEC"); name->setStyleSheet("font-size:29px;font-weight:700;color:#e9f3f6;");
+    heading->addWidget(name);
+    auto* desc=label("OBJECT AUDIO DECODER"); desc->setStyleSheet("color:#57b9d1; font-weight:600;"); heading->addWidget(desc);
+    heading->addStretch(); toolsButton=new QPushButton("Tools / Settings"); heading->addWidget(toolsButton);
+    root->addLayout(heading);
+    settingsPanel=new QGroupBox("External tools"); auto* settings=new QGridLayout(settingsPanel);
+    engine=new QLineEdit; ffmpeg=new QLineEdit; ffprobe=new QLineEdit;
+    QSettings saved;
+    engine->setText(saved.value("engine").toString()); ffmpeg->setText(saved.value("ffmpeg").toString()); ffprobe->setText(saved.value("ffprobe").toString());
+    const QStringList names={"oadec","ffmpeg","ffprobe"};
+    const QList<QLineEdit*> fields={engine,ffmpeg,ffprobe};
+    for(int i=0;i<3;i++) {
+        settings->addWidget(label(names[i]),i,0); fields[i]->setPlaceholderText("Auto-detect on PATH");
+        settings->addWidget(fields[i],i,1); auto* b=new QPushButton("Browse…"); settings->addWidget(b,i,2);
+        connect(b,&QPushButton::clicked,this,[this,f=fields[i]]{chooseTool(f);});
+    }
+    root->addWidget(settingsPanel); settingsPanel->hide();
+    connect(toolsButton,&QPushButton::clicked,this,[this]{settingsPanel->setVisible(!settingsPanel->isVisible());});
+
+    auto* sourceGroup=new QGroupBox("Source queue"); auto* sourceBox=new QVBoxLayout(sourceGroup);
+    auto* toolbar=new QHBoxLayout; add=new QPushButton("+ Add files…"); remove=new QPushButton("Remove selected");
+    toolbar->addWidget(add); toolbar->addWidget(remove); toolbar->addStretch(); toolbar->addWidget(label("Drop audio or video files here"));
+    sourceBox->addLayout(toolbar);
+    table=new QTableWidget(0,3); table->setHorizontalHeaderLabels({"Source","Audio stream","Status"});
+    table->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
+    table->verticalHeader()->hide(); table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setAlternatingRowColors(true); table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setMinimumHeight(160); sourceBox->addWidget(table);
+    detail=label("Choose a stream per file. Atmos is confirmed by oadec before export.");
+    detail->setWordWrap(true); sourceBox->addWidget(detail); root->addWidget(sourceGroup,2);
+    connect(add,&QPushButton::clicked,this,[this]{
+        addFiles(QFileDialog::getOpenFileNames(this,"Add audio / video",{}, "Media (*.thd *.truehd *.ec3 *.eac3 *.ac3 *.mlp *.mkv *.mka *.mp4 *.m4a *.mov *.m2ts *.ts *.avi);;All files (*)"));
+    });
+    connect(remove,&QPushButton::clicked,this,[this]{
+        auto rows=table->selectionModel()->selectedRows();
+        std::sort(rows.begin(),rows.end(),[](auto a,auto b){return a.row()>b.row();});
+        for(const auto& i:rows) table->removeRow(i.row());
+        setBusy(false);
+    });
+
+    auto* formatGroup=new QGroupBox("Export configuration"); auto* config=new QGridLayout(formatGroup);
+    mode=new QComboBox;
+    mode->addItems({"ADM BWF — object master","DAMF — Dolby Atmos file set","PCM — render to speakers","PCM — decode channel presentation"});
+    layout=new QComboBox; layout->addItems({"2.0","5.1","5.1.2","5.1.4","7.1","7.1.2","7.1.4","9.1.6"}); layout->setCurrentText("7.1.4");
+    sample=new QComboBox; sample->addItem("24-bit integer","s24"); sample->addItem("32-bit float","f32"); sample->addItem("32-bit integer","s32");
+    presentation=new QComboBox; presentation->addItem("2 — usually 7.1","2");presentation->addItem("1 — usually 5.1","1");presentation->addItem("0 — usually stereo","0");presentation->addItem("3 — spatial elements (TrueHD)","3");
+    container=new QComboBox;container->addItem("WAV / RF64","wav");container->addItem("Wave64","w64");container->addItem("Core Audio CAF","caf");
+    fps=new QComboBox;fps->addItems({"24","25","30"});fps->setCurrentText("25");
+    mono=new QCheckBox("Split mono files"); bwf=new QCheckBox("BWF metadata");bwf->setChecked(true);
+    verifyFirst=new QCheckBox("Verify source before export");
+    config->addWidget(label("Export"),0,0);config->addWidget(mode,0,1,1,3);
+    config->addWidget(label("Speaker layout"),1,0);config->addWidget(layout,1,1);
+    config->addWidget(label("PCM format"),1,2);config->addWidget(sample,1,3);
+    config->addWidget(label("Presentation (TrueHD / MLP)"),2,0);config->addWidget(presentation,2,1);
+    config->addWidget(label("PCM container"),2,2);config->addWidget(container,2,3);
+    config->addWidget(label("DAMF frame rate"),3,0);config->addWidget(fps,3,1);
+    auto* opts=new QHBoxLayout;opts->addWidget(mono);opts->addWidget(bwf);opts->addStretch();config->addLayout(opts,3,2,1,2);
+    config->addWidget(verifyFirst,4,0,1,4);
+    root->addWidget(formatGroup);
+    connect(mode,&QComboBox::currentIndexChanged,this,[this]{updateOptions();});
+    connect(container,&QComboBox::currentIndexChanged,this,[this]{updateOptions();});
+
+    auto* outrow=new QHBoxLayout;outrow->addWidget(label("Output directory"));
+    output=new QLineEdit(saved.value("output",QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath("Atmos Exports")).toString());
+    outrow->addWidget(output,1);auto* browse=new QPushButton("Browse…");outrow->addWidget(browse);
+    openOutput=new QPushButton("Open");outrow->addWidget(openOutput);root->addLayout(outrow);
+    connect(browse,&QPushButton::clicked,this,[this]{if(batch || stage!=Stage::Idle)return;auto d=QFileDialog::getExistingDirectory(this,"Output directory",output->text());if(!d.isEmpty())output->setText(d);});
+    connect(openOutput,&QPushButton::clicked,this,[this]{if(QDir(output->text()).exists()) QDesktopServices::openUrl(QUrl::fromLocalFile(QDir(output->text()).absolutePath()));});
+    auto* buttons=new QHBoxLayout;status=label("Ready");buttons->addWidget(status,1);
+    cancel=new QPushButton("Cancel");start=new QPushButton("Decode & Export");start->setObjectName("decode");buttons->addWidget(cancel);buttons->addWidget(start);
+    root->addLayout(buttons);progress=new QProgressBar;progress->setRange(0,100);progress->setValue(0);root->addWidget(progress);
+    auto* logs=new QGroupBox("Activity / bitstream report");auto* loglayout=new QVBoxLayout(logs);
+    log=new QPlainTextEdit;log->setReadOnly(true);log->setMaximumBlockCount(3000);log->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    loglayout->addWidget(log);root->addWidget(logs,1);
+    connect(start,&QPushButton::clicked,this,&Window::startBatch);
+    connect(cancel,&QPushButton::clicked,this,&Window::stop);
+    connect(&process,&QProcess::readyReadStandardOutput,this,&Window::readStdout);
+    connect(&process,&QProcess::readyReadStandardError,this,&Window::readStderr);
+    connect(&process,&QProcess::finished,this,&Window::finished);
+    connect(&process,&QProcess::errorOccurred,this,&Window::processFailed);
+    process.setProcessChannelMode(QProcess::SeparateChannels);
+    updateOptions();setBusy(false);
+}
+void Window::chooseTool(QLineEdit* field) {
+    auto p=QFileDialog::getOpenFileName(this,"Locate executable",field->text());
+    if(!p.isEmpty()) {field->setText(p);saveSettings();}
+}
+QString Window::resolved(const QLineEdit* field,const QString& name) const {
+    if(!field->text().trimmed().isEmpty()) {
+        QFileInfo fi(field->text().trimmed());
+        return fi.isFile()&&fi.isExecutable()?fi.absoluteFilePath():QString();
+    }
+    auto path=QStandardPaths::findExecutable(name);
+    if(!path.isEmpty())return path;
+    QStringList dirs={QCoreApplication::applicationDirPath(),"/opt/homebrew/bin","/usr/local/bin","/usr/bin"};
+#ifdef Q_OS_WIN
+    dirs.prepend(QDir(QCoreApplication::applicationDirPath()).filePath("tools"));
+#endif
+    return QStandardPaths::findExecutable(name,dirs);
+}
+void Window::saveSettings(){
+    QSettings s;s.setValue("engine",engine->text());s.setValue("ffmpeg",ffmpeg->text());s.setValue("ffprobe",ffprobe->text());s.setValue("output",output->text());
+}
+void Window::updateOptions(){
+    bool pcm=mode->currentIndex()>=2;
+    layout->setEnabled(mode->currentIndex()==2);
+    presentation->setEnabled(mode->currentIndex()==3);
+    fps->setEnabled(mode->currentIndex()==1);
+    sample->setEnabled(pcm);container->setEnabled(pcm);mono->setEnabled(pcm);
+    bwf->setEnabled(pcm && container->currentData().toString()=="wav");
+}
+void Window::setBusy(bool busy) {
+    add->setEnabled(!busy);remove->setEnabled(!busy);table->setEnabled(!busy);
+    start->setEnabled(!busy && table->rowCount()>0);cancel->setEnabled(busy && !stopping);
+    mode->setEnabled(!busy); output->setEnabled(!busy); toolsButton->setEnabled(!busy);
+    engine->setEnabled(!busy);ffmpeg->setEnabled(!busy);ffprobe->setEnabled(!busy);
+    verifyFirst->setEnabled(!busy);
+    if(busy) {settingsPanel->hide();layout->setEnabled(false);sample->setEnabled(false);container->setEnabled(false);mono->setEnabled(false);bwf->setEnabled(false);fps->setEnabled(false);presentation->setEnabled(false);}
+    else updateOptions();
+}
+void Window::dragEnterEvent(QDragEnterEvent* e){if(stage==Stage::Idle && !batch && e->mimeData()->hasUrls())e->acceptProposedAction();}
+void Window::dropEvent(QDropEvent* e){
+    if(stage!=Stage::Idle || batch)return;
+    QStringList files;for(const auto& url:e->mimeData()->urls())if(url.isLocalFile())files<<url.toLocalFile();
+    addFiles(files);e->acceptProposedAction();
+}
+void Window::closeEvent(QCloseEvent* e){
+    if(process.state()!=QProcess::NotRunning || batch){
+        if(QMessageBox::question(this,"Cancel processing?","An operation is running. Stop it and close?")!=QMessageBox::Yes){e->ignore();return;}
+        stopping=true;jobs.clear();probes.clear();process.kill();process.waitForFinished(3000);
+    }
+    saveSettings();e->accept();
+}
+void Window::addFiles(const QStringList& paths){
+    if(stage!=Stage::Idle||batch||paths.isEmpty())return;
+    stopping=false;
+    for(const auto& p:paths){
+        QFileInfo fi(p);if(!fi.isFile())continue;
+        bool exists=false;
+        for(int r=0;r<table->rowCount();r++)if(table->item(r,0)->data(Qt::UserRole).toString()==fi.absoluteFilePath()){exists=true;break;}
+        if(exists)continue;
+        int r=table->rowCount();table->insertRow(r);table->setRowHeight(r,36);
+        auto* f=cell(fi.fileName());f->setData(Qt::UserRole,fi.absoluteFilePath());f->setToolTip(fi.absoluteFilePath());table->setItem(r,0,f);
+        auto* combo=new QComboBox;table->setCellWidget(r,1,combo);table->setItem(r,2,cell("Pending"));
+        // Inspect raw tracks with ffprobe too when available; fall back to direct decoding for elementary streams.
+        probes.enqueue(r);
+    }
+    if(!probes.isEmpty()){setBusy(true);nextProbe();}else setBusy(false);
+}
+void Window::nextProbe(){
+    if(stopping||probes.isEmpty()){
+        while(!probes.isEmpty()){row=probes.dequeue();setRowStatus("Not scanned");}
+        stage=Stage::Idle;row=-1;stopping=false;status->setText("Ready");progress->setRange(0,100);progress->setValue(0);setBusy(false);return;
+    }
+    row=probes.dequeue();source=table->item(row,0)->data(Qt::UserRole).toString();
+    auto p=resolved(ffprobe,"ffprobe");
+    if(p.isEmpty()){
+        stdoutBuffer.clear();setupTracks();QTimer::singleShot(0,this,&Window::nextProbe);return;
+    }
+    setRowStatus("Scanning");launch(Stage::Probe,p,oa::probe(utf8(source)),"Scanning audio streams…");
+}
+void Window::setupTracks(){
+    auto* combo=qobject_cast<QComboBox*>(table->cellWidget(row,1));
+    combo->clear();
+    QJsonObject j=QJsonDocument::fromJson(stdoutBuffer).object();
+    double fileDuration=number(j.value("format").toObject().value("duration"));
+    for(const auto& v:j.value("streams").toArray()){
+        auto s=v.toObject();auto c=s.value("codec_name").toString();
+        if(s.value("codec_type").toString()!="audio"||!oa::supportedCodec(utf8(c)))continue;
+        int i=s.value("index").toInt(-1);if(i<0)continue;
+        auto tags=s.value("tags").toObject();
+        auto title=QString("#%1  %2 · %3 ch · %4 Hz").arg(i).arg(c.toUpper()).arg(s.value("channels").toInt()).arg(s.value("sample_rate").toString());
+        auto lang=tags.value("language").toString();if(!lang.isEmpty())title+=" · "+lang;
+        auto trackTitle=tags.value("title").toString();if(!trackTitle.isEmpty())title+=" · "+trackTitle;
+        combo->addItem(title,i);int n=combo->count()-1;combo->setItemData(n,c,CodecRole);
+        double d=number(s.value("duration"));combo->setItemData(n,d>0?d:fileDuration,DurationRole);
+    }
+    auto rc=rawCodec(source);
+    // A raw MLP extension is ambiguous; prefer codec from ffprobe if available.
+    if(!rc.isEmpty()){
+        auto detected=combo->count()==1?combo->itemData(0,CodecRole).toString():QString();
+        if(!detected.isEmpty())rc=detected;
+        combo->clear();combo->addItem(rc.toUpper()+" · elementary stream",-1);combo->setItemData(0,rc,CodecRole);
+    }
+    setRowStatus(combo->count()>0?"Ready":"No supported stream / check FFprobe");
+}
+void Window::startBatch(){
+    if(stage!=Stage::Idle||batch)return;
+    if(resolved(engine,"oadec").isEmpty()){settingsPanel->show();QMessageBox::warning(this,"OADEC not found","Install the oadec executable or select it in Tools / Settings.");return;}
+    if(output->text().trimmed().isEmpty()||!QDir().mkpath(QDir(output->text()).absolutePath())){
+        QMessageBox::warning(this,"Output directory","Choose a writable output directory.");return;
+    }
+    options.mode=static_cast<oa::Mode>(mode->currentIndex());options.layout=utf8(layout->currentText());
+    options.sample=utf8(sample->currentData().toString());options.presentation=utf8(presentation->currentData().toString());options.container=utf8(container->currentData().toString());
+    options.fps=utf8(fps->currentText());options.mono=mono->isChecked();options.bwf=bwf->isChecked();doVerify=verifyFirst->isChecked();
+    jobs.clear();for(int r=0;r<table->rowCount();r++){
+        auto* c=qobject_cast<QComboBox*>(table->cellWidget(r,1));if(c&&c->count()>0)jobs.enqueue(r);
+    }
+    if(jobs.isEmpty()){QMessageBox::information(this,"No sources","Add at least one supported source.");return;}
+    saveSettings();totalJobs=jobs.size();completed=failed=0;batch=true;stopping=false;setBusy(true);nextJob();
+}
+QString Window::makeOutputDir() const {
+    auto base=QFileInfo(source).completeBaseName();
+    base.replace(QRegularExpression("[^\\p{L}\\p{N}_. -]"),"_");base=base.left(100).trimmed();
+    while(base.endsWith('.')||base.endsWith(' '))base.chop(1);
+    if(base.isEmpty())base="source";
+    QDir dest(QDir(output->text()).absolutePath());
+    auto prefix=base+(stream>=0?QString("_a%1").arg(stream):"")+"_OADEC_"+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss");
+    for(int j=0;j<1000;j++){
+        auto name=prefix+(j?QString("_%1").arg(j):"");
+        if(dest.mkdir(name))return dest.absoluteFilePath(name);
+    }
+    return {};
+}
+void Window::nextJob(){
+    if(stopping||jobs.isEmpty()){
+        const auto message=QString("%1 complete · %2 failed%3").arg(completed).arg(failed).arg(stopping?" · Cancelled":"");
+        while(!jobs.isEmpty()){row=jobs.dequeue();setRowStatus("Skipped");}
+        batch=false;stopping=false;stage=Stage::Idle;row=-1;status->setText(message);progress->setRange(0,100);progress->setValue(completed+failed==totalJobs?100:0);setBusy(false);return;
+    }
+    row=jobs.dequeue();source=table->item(row,0)->data(Qt::UserRole).toString();
+    auto* c=qobject_cast<QComboBox*>(table->cellWidget(row,1));codec=c->currentData(CodecRole).toString();
+    stream=c->currentData().toInt();duration=c->currentData(DurationRole).toDouble();
+    jobLog.clear();jobWarnings=false;jobDir.clear();raw.clear();staging.reset();reportPath.clear();
+    append("\n--- "+source+" ---");
+    jobDir=makeOutputDir();if(jobDir.isEmpty()){endJob(false,"Cannot create output folder");return;}
+    const auto marker=QDir(jobDir).filePath("INCOMPLETE.txt");writeText(marker,"Processing not yet completed successfully.\n");
+    if(!QFile::exists(marker)){endJob(false,"Cannot write output folder");return;}
+    if(stream<0){raw=source;beginInfo();return;}
+    auto tool=resolved(ffmpeg,"ffmpeg");
+    if(tool.isEmpty()){endJob(false,"FFmpeg not found; select it in Tools / Settings");return;}
+    staging=std::make_unique<QTemporaryDir>(QDir(jobDir).filePath(".source-XXXXXX"));
+    if(!staging->isValid()){endJob(false,"Cannot create extraction directory");return;}
+    raw=staging->filePath("source"+QString::fromStdString(oa::suffixFor(utf8(codec))));
+    setRowStatus("Extracting");launch(Stage::Demux,tool,oa::demux(utf8(source),stream,utf8(codec),utf8(raw)),"Extracting selected stream (no re-encode)…");
+}
+void Window::beginInfo(){
+    setRowStatus("Analysing");launch(Stage::Info,resolved(engine,"oadec"),oa::info(utf8(raw)),"Inspecting codec and Atmos metadata…");
+}
+void Window::beginDecode(){
+    QDir d(jobDir);auto target=d.filePath("master");
+    if(options.mode==oa::Mode::Render||options.mode==oa::Mode::Channels)target+="."+QString::fromStdString(options.container);
+    reportPath=d.filePath("decode-report.json");
+    try{
+        auto args=oa::decode(utf8(raw),utf8(target),utf8(reportPath),utf8(d.filePath("metadata-loss.json")),utf8(codec),options);
+        setRowStatus("Decoding");launch(Stage::Decode,resolved(engine,"oadec"),args,"Decoding / writing output…");
+    }catch(const std::exception& ex){endJob(false,QString::fromUtf8(ex.what()));}
+}
+void Window::launch(Stage s,const QString& tool,const oa::Args& args,const QString& message){
+    stage=s;stdoutBuffer.clear();lineBuffer.clear();status->setText(message);
+    progress->setRange(0,0);
+    append(tool+" "+strings(args).join(" "));
+    process.setProgram(tool);process.setArguments(strings(args));process.start();
+}
+void Window::readStdout(){
+    auto data=process.readAllStandardOutput();
+    if(stage==Stage::Probe||stage==Stage::Info||stage==Stage::Verify){stdoutBuffer+=data;return;}
+    lineBuffer+=data;qsizetype i;
+    while((i=lineBuffer.indexOf('\n'))>=0){auto line=lineBuffer.left(i).trimmed();lineBuffer.remove(0,i+1);parseLine(line);}
+}
+void Window::readStderr(){
+    auto data=process.readAllStandardError();if(!data.isEmpty())append(QString::fromUtf8(data).trimmed());
+}
+void Window::parseLine(const QByteArray& line){
+    if(line.isEmpty())return;
+    if(stage==Stage::Demux){
+        if(line.startsWith("out_time_us=")&&duration>0){
+            auto n=line.mid(12).toDouble();progress->setRange(0,100);progress->setValue(qBound(0,int(n/1000000.0/duration*100),99));
+        }
+        return;
+    }
+    auto obj=QJsonDocument::fromJson(line).object();auto type=obj.value("type").toString();
+    if(type=="progress"){
+        double total=number(obj.value("total"));
+        double done=number(obj.value("bytes"));
+        if(!obj.contains("bytes"))done=number(obj.value("done"));
+        if(total>0){progress->setRange(0,100);progress->setValue(qBound(0,int(done/total*100),99));}
+    }else if(type=="warning"||type=="error"||type=="finish"){
+        if(type=="warning" && obj.value("severity").toString()!="info")jobWarnings=true;
+        append(QString::fromUtf8(line));
+    }
+}
+void Window::finished(int exitCode,QProcess::ExitStatus exitStatus){
+    readStdout();readStderr();if(!lineBuffer.isEmpty())parseLine(lineBuffer.trimmed());
+    auto last=stage;stage=Stage::Idle;
+    if(stopping){
+        if(batch)endJob(false,"Cancelled");else{setRowStatus("Scan cancelled");nextProbe();}return;
+    }
+    bool ok=exitStatus==QProcess::NormalExit&&exitCode==0;
+    if(last==Stage::Probe){setupTracks();QTimer::singleShot(0,this,&Window::nextProbe);return;}
+    if(last==Stage::Info){
+        append(QString::fromUtf8(stdoutBuffer));writeText(QDir(jobDir).filePath("source-info.txt"),stdoutBuffer);
+    }
+    if(last==Stage::Verify)writeText(QDir(jobDir).filePath("verify-report.json"),stdoutBuffer);
+    if(!ok){endJob(false,QString("Process exited with code %1 — see activity log").arg(exitCode));return;}
+    if(last==Stage::Demux){beginInfo();return;}
+    if(last==Stage::Info){
+        if(doVerify){setRowStatus("Verifying");launch(Stage::Verify,resolved(engine,"oadec"),{"verify",utf8(raw),"--json"},"Verifying source integrity…");}
+        else beginDecode();
+        return;
+    }
+    if(last==Stage::Verify){beginDecode();return;}
+    if(last==Stage::Decode){
+        // Do not claim success from process exit alone: check expected artifacts.
+        QDir d(jobDir);bool exists=false;
+        if(options.mode==oa::Mode::Adm)exists=QFileInfo(d.filePath("master.wav")).size()>44;
+        else if(options.mode==oa::Mode::Damf)exists=QFileInfo(d.filePath("master.atmos")).size()>0&&QFileInfo(d.filePath("master.atmos.audio")).size()>0&&QFileInfo(d.filePath("master.atmos.metadata")).size()>0;
+        else{
+            const auto pattern=QString("master*.%1").arg(QString::fromStdString(options.container));
+            for(const auto& f:d.entryInfoList({pattern},QDir::Files))if(f.size()>0){exists=true;break;}
+        }
+        exists=exists&&QFileInfo(reportPath).size()>0;
+        endJob(exists,exists?(jobWarnings?"Complete — review warnings":"Complete"):"Expected output or report missing");
+    }
+}
+void Window::processFailed(QProcess::ProcessError e){
+    if(e!=QProcess::FailedToStart)return; // crashed processes also emit finished
+    auto last=stage;stage=Stage::Idle;append(process.errorString());
+    if(last==Stage::Probe){stdoutBuffer.clear();setupTracks();QTimer::singleShot(0,this,&Window::nextProbe);}
+    else endJob(false,"Executable failed to start");
+}
+void Window::endJob(bool success,const QString& message){
+    append(message);setRowStatus(message);
+    if(success)completed++;else failed++;
+    if(!jobDir.isEmpty()){
+        writeText(QDir(jobDir).filePath("activity.log"),jobLog.toUtf8());
+        if(success)QFile::remove(QDir(jobDir).filePath("INCOMPLETE.txt"));
+        else writeText(QDir(jobDir).filePath("INCOMPLETE.txt"),message.toUtf8());
+        if(auto* item=table->item(row,2))item->setToolTip(jobDir+"\n"+message);
+    }
+    staging.reset();stage=Stage::Idle;
+    QTimer::singleShot(0,this,&Window::nextJob);
+}
+void Window::stop(){
+    if(stage==Stage::Idle&&!batch)return;
+    stopping=true;cancel->setEnabled(false);status->setText("Stopping…");
+    if(process.state()!=QProcess::NotRunning){process.terminate();QTimer::singleShot(1500,this,[this]{if(stopping&&process.state()!=QProcess::NotRunning)process.kill();});}
+}
+void Window::setRowStatus(const QString& message){if(row>=0&&row<table->rowCount())if(auto* i=table->item(row,2))i->setText(message);}
+void Window::append(const QString& text){
+    if(text.isEmpty())return;
+    log->appendPlainText(text);
+    if(batch){jobLog+=text+"\n";if(jobLog.size()>2000000)jobLog=jobLog.right(1500000);}
+}
