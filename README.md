@@ -1,0 +1,63 @@
+# OADEC GUI
+
+Native desktop frontend for [oadec](https://github.com/blast1see/oadec), an independent object-audio decoder by blast1see. Built in C++17 and Qt 6 Widgets, with a graphite interface. Not affiliated with Dolby Laboratories.
+
+**Early preview (0.1.0).** Command generation has unit tests. Native application builds, real Atmos exports and compatibility with individual Dolby/DAW versions must be validated; no equivalent-to-master guarantee.
+
+## What it does
+
+- Import raw `.thd`, `.truehd`, `.mlp`, `.ec3`, `.eac3`, `.ac3` or video/audio containers.
+- Use FFprobe to list supported tracks and select one stream per source file.
+- Demultiplex the chosen stream with FFmpeg stream copy, never re-encode. No DRM handling.
+- Inspect each elementary stream with oadec before export; optionally verify stream integrity.
+- Export ADM BWF, DAMF, speaker renders (2.0 through 9.1.6), or PCM channel presentations.
+- Select PCM container, bit depth, split mono, and DAMF frame rate. Show per-stage progress, support sequential batches and cancellation.
+- Save source info, engine reports, metadata loss reports for ADM/DAMF, and activity logs alongside outputs. A unique subfolder per job protects existing exports. Unsuccessful and interrupted jobs retain an INCOMPLETE marker; inspect before using.
+
+## External engines
+
+OADEC GUI runs independent executables, not an embedded decoder. Install a recent oadec release supporting `--events`, `--report`, `--loss-report`, `--split-mono` and `--bext` from the [upstream releases](https://github.com/blast1see/oadec/releases). Install FFmpeg/FFprobe from your preferred trusted distribution. The application searches PATH (plus standard Homebrew locations on macOS and the application directory); use **Tools / Settings** to select executables explicitly.
+
+The first release does not bundle, download, install, or alter the engines or bypass Gatekeeper. Verify the upstream checksum and follow your normal software-security process. macOS Intel requires a separately built compatible oadec engine if upstream has no binary. The app currently accepts native TrueHD/MLP, AC-3 and E-AC-3; no AC-4, audio encoding, protected streams or Dolby proprietary decoder is included.
+
+### macOS
+
+Install Qt 6 (6.5 or later), CMake 3.21+, Xcode command line tools, oadec and FFmpeg. From Terminal in the repo, use the Qt path appropriate to your installation, e.g.:
+
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/macos" -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+open build/OADEC-GUI.app
+```
+
+### Windows
+
+Install Visual Studio 2022 C++ tools, CMake and Qt 6 MSVC x64, plus oadec and FFmpeg. From Developer PowerShell:
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="C:/Qt/6.8.3/msvc2022_64"
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+& .\build\Release\OADEC-GUI.exe
+```
+
+Use `macdeployqt` / `windeployqt` to package Qt for standalone machines. CI creates unsigned app / executable bundles with Qt runtime; install the external engines separately.
+
+### Command tests (no Qt required)
+
+```sh
+cmake -S . -B build-core -DOADEC_BUILD_GUI=OFF
+cmake --build build-core
+ctest --test-dir build-core --output-on-failure
+```
+
+## Notes for post-production
+
+An ADM/DAMF reconstructed from a distribution encode contains the spatially coded elements, not the original production session or all original objects. E-AC-3 JOC is lossy. Check the metadata-loss report, channel mapping, source delay/offset, loudness and alignment. A PCM speaker render is not an ADM. Initial timecode is not recovered from the container by this version; extracted audio starts as decoded from the elementary stream. Set DAMF FPS to your project rate; this is not automatically inferred from video. PCM BWF metadata does not reconstruct original timecode. Core presentations are codec-dependent (inspect source info; 0/1/2 are not guaranteed to correspond to every layout). PCM presentation 3 is TrueHD object elements only, not a rendered speaker layout.
+
+Prefer DAMF for testing in the Dolby Atmos Renderer, and test ADM import in Pro Tools; some Dolby tools restrict accepted ADM profile or origin metadata. This app does not forge Dolby origin tags or bypass validation. The engine's loss report does not guarantee no audible change. No test against a real Dolby decoder has been performed for this GUI.
+
+## License and attribution
+
+This frontend is released under GPL-3.0-only. See LICENSE. The independent upstream oadec engine is GPL-3.0-only and credited to [blast1see/oadec](https://github.com/blast1see/oadec). FFmpeg and Qt are separate projects under their respective licenses. Distributions that bundle external executables must comply with the applicable terms and source obligations; this project does not bundle them. Qt runtime packages used by the builds are subject to Qt's applicable open-source license requirements.
