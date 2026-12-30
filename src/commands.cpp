@@ -32,6 +32,7 @@ Args decode(const std::string& input,const std::string& target,const std::string
     if(o.mode==Mode::Adm || o.mode==Mode::Damf) {
         a.insert(a.end(),{"--format",o.mode==Mode::Adm?"adm":"damf","--loss-report",loss});
         if(o.mode==Mode::Damf) a.insert(a.end(),{"--fps",o.fps});
+        if(o.reconstructBed && codec=="truehd") a.push_back("--reconstruct-bed");
     } else {
         if(o.mode==Mode::Render) a.insert(a.end(),{"--render",o.layout});
         else if(codec=="truehd" || codec=="mlp") a.insert(a.end(),{"-p",o.presentation});

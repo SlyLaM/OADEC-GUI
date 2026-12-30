@@ -12,6 +12,7 @@ struct Options {
     std::string container = "wav";
     bool mono = false;
     bool bwf = true;
+    bool reconstructBed = false;
     std::string fps = "24";
 };
 bool supportedCodec(const std::string& codec);

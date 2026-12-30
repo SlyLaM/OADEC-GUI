@@ -11,6 +11,7 @@ Native desktop frontend for [oadec](https://github.com/blast1see/oadec), an inde
 - Demultiplex the chosen stream with FFmpeg stream copy, never re-encode. No DRM handling.
 - Inspect each elementary stream with oadec before export; optionally verify stream integrity.
 - Export ADM BWF, DAMF, speaker renders (2.0 through 9.1.6), or PCM channel presentations.
+- Optional experimental TrueHD bed reconstruction for ADM and DAMF, off by default.
 - Select PCM container, bit depth, split mono, and DAMF frame rate. Show per-stage progress, support sequential batches and cancellation.
 - Save source info, engine reports, metadata loss reports for ADM/DAMF, and activity logs alongside outputs. A unique subfolder per job protects existing exports. Unsuccessful and interrupted jobs retain an INCOMPLETE marker; inspect before using.
 - **Same as source**: save each export into its own new subfolder alongside that source, including mixed-directory batches. When unchecked, use the selected output directory.
@@ -23,7 +24,7 @@ Download the appropriate ZIP from the [GitHub Actions artifacts](https://github.
 - macOS Intel: `OADEC-GUI-macOS-x64` (built after both primary platform CI jobs are green)
 - Windows 64-bit: `OADEC-GUI-Windows-x64`
 
-Extract the whole archive. Launch **OADEC-GUI.app** on macOS or **OADEC-GUI.exe** on Windows. The packages contain Qt runtime libraries, the native oadec 0.21.0 decoder, and FFmpeg/FFprobe 8.0.3. macOS helpers are inside the .app; Windows helpers are in the sibling `tools/` folder. No separate audio tool installation or PATH configuration is needed. macOS builds are ad-hoc signed, not Apple-notarized. Use the usual OS software-verification and approval workflow for unsigned/not-notarized software.
+Extract the whole archive. Launch **OADEC-GUI.app** on macOS or **OADEC-GUI.exe** on Windows. The packages contain Qt runtime libraries, the native oadec 0.22.0 decoder (OADEC GUI patch), and FFmpeg/FFprobe 8.0.3. macOS helpers are inside the .app; Windows helpers are in the sibling `tools/` folder. No separate audio tool installation or PATH configuration is needed. macOS builds are ad-hoc signed, not Apple-notarized. Use the usual OS software-verification and approval workflow for unsigned/not-notarized software.
 
 The default executable lookup prefers the bundled tools. If desired, use **Tools / Settings** to explicitly select alternate compatible binaries. Source builds without the bundled tools can fall back to PATH or standard Homebrew locations. No engine downloads or installation occur at application runtime.
 
@@ -66,6 +67,8 @@ ctest --test-dir build-core --output-on-failure
 ## Notes for post-production
 
 An ADM/DAMF reconstructed from a distribution encode contains the spatially coded elements, not the original production session or all original objects. E-AC-3 JOC is lossy. Check the metadata-loss report, channel mapping, source delay/offset, loudness and alignment. A PCM speaker render is not an ADM. Initial timecode is not recovered from the container by this version; extracted audio starts as decoded from the elementary stream. Set DAMF FPS to your project rate; this is not automatically inferred from video. PCM BWF metadata does not reconstruct original timecode. Core presentations are codec-dependent (inspect source info; 0/1/2 are not guaranteed to correspond to every layout). PCM presentation 3 is TrueHD object elements only, not a rendered speaker layout.
+
+**Reconstruct bed (experimental, TrueHD Atmos only)**: scans the entire metadata stream before writing. Only uniquely positioned, always-active, unity-gain point objects with unchanged canonical 7.1.2 coordinates and no incompatible metadata are promoted into otherwise unused bed channels. PCM columns are reassigned, not summed or duplicated; remaining objects retain their motion. A collision, unsupported programme, incomplete metadata, or no qualifying object leaves the original elements unchanged; details appear in the activity log and `decode-report.json`. No original pre-spatial-coding objects are recovered. Cinema bed arrays may sound different from point objects; compare the normal and experimental masters. E-AC-3 JOC exports remain unchanged. The option requires the patched bundled decoder.
 
 Prefer DAMF for testing in the Dolby Atmos Renderer, and test ADM import in Pro Tools; some Dolby tools restrict accepted ADM profile or origin metadata. This app does not forge Dolby origin tags or bypass validation. The engine's loss report does not guarantee no audible change. No test against a real Dolby decoder has been performed for this GUI.
 

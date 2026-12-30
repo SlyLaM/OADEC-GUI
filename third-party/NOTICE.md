@@ -5,9 +5,10 @@ The front end is GPL-3.0-only. It calls separate bundled command-line programs; 
 ## oadec
 
 - Project and authorship: [blast1see/oadec](https://github.com/blast1see/oadec)
-- Version: 0.21.0, commit `e99b48296edc7129fe2e387522574b217942ebec`.
+- Version: 0.22.0, commit `8f47ba17708561dd12dd1b47a92db77ca38af2b2`.
+- Modified by OADEC GUI: optional experimental TrueHD bed reconstruction and more precise final-report I/O diagnostics. The source archive contains these modifications, and the reproducible patch is included separately in `sources/oadec-0.22.0-experimental-bed.patch`.
 - License: GPL-3.0-only. Its original license is in `sources/OADEC-LICENSE`.
-- Corresponding source including the vendored, locked Rust crates, their copyright/permission notices, and Cargo configuration is in `sources/oadec-0.21.0-corresponding-source.tar.gz`. See also the included build scripts and upstream README.
+- Corresponding source including the vendored, locked Rust crates, their copyright/permission notices, and Cargo configuration is in `sources/oadec-0.22.0-corresponding-source.tar.gz`. See also the included build scripts and upstream README.
 - Rust compiler version: 1.99.1, as specified by the source project's toolchain file.
 
 ## FFmpeg and FFprobe

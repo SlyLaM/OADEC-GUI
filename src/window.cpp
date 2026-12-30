@@ -202,6 +202,9 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
     formatGroup->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
     mono=new QCheckBox("Split mono files"); bwf=new QCheckBox("BWF metadata");bwf->setChecked(true);
     verifyFirst=new QCheckBox("Verify source before export");
+    reconstructBed=new QCheckBox("Reconstruct bed (experimental — TrueHD only)");
+    reconstructBed->setChecked(false);
+    reconstructBed->setToolTip("Analyse all metadata and move only unique static point objects at standard 7.1.2 positions into free bed channels. Does not recover the original bed; cinema rendering may differ. Requires the patched bundled decoder.");
     auto* exportLabel=label("Export");exportLabel->setBuddy(mode);
     config->addWidget(exportLabel,0,0);config->addWidget(mode,0,1,1,3);
     auto addOption=[&](const QString& title,QComboBox* field,int r,int c){
@@ -215,7 +218,8 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
     auto* pcmOptions=new QWidget;pcmOptions->setObjectName("pcmExportOptions");
     auto* opts=new QHBoxLayout(pcmOptions);opts->setContentsMargins(0,0,0,0);opts->addWidget(mono);opts->addWidget(bwf);opts->addStretch();
     config->addWidget(pcmOptions,5,0,1,4);
-    config->addWidget(verifyFirst,6,0,1,4);
+    config->addWidget(reconstructBed,6,0,1,4);
+    config->addWidget(verifyFirst,7,0,1,4);
     config->setColumnStretch(1,1);config->setColumnStretch(3,1);
     root->addWidget(formatGroup);
     connect(mode,&QComboBox::currentIndexChanged,this,[this]{updateOptions();});
@@ -359,7 +363,7 @@ bool Window::verifyOutputMode(){
         for(bool open:{false,true,false}){
             if(settingsPanel->isHidden()==open)toolsButton->click();
             QApplication::processEvents();
-            if(settingsPanel->isVisible()!=open||mono->isVisible()!=pcm||bwf->isVisible()!=pcm)layoutOk=false;
+            if(settingsPanel->isVisible()!=open||mono->isVisible()!=pcm||bwf->isVisible()!=pcm||reconstructBed->isVisible()==pcm||reconstructBed->isChecked())layoutOk=false;
             for(const auto& pair:visibility){
                 auto* combo=pair.first;const bool expected=pair.second;
                 if(combo->isVisible()!=expected){qCritical()<<"Wrong export option visibility"<<selected<<combo->currentText();layoutOk=false;}
@@ -451,6 +455,7 @@ void Window::updateOptions(){
     showOption(fps,selected==oa::Mode::Damf);
     showOption(sample,pcm);showOption(container,pcm);
     if(auto* pcmOptions=findChild<QWidget*>("pcmExportOptions"))pcmOptions->setVisible(pcm);
+    reconstructBed->setVisible(!pcm);reconstructBed->setEnabled(!pcm);
     mono->setEnabled(pcm);
     bwf->setEnabled(pcm && container->currentData().toString()=="wav");
 }
@@ -460,6 +465,7 @@ void Window::setBusy(bool busy) {
     mode->setEnabled(!busy); updateOutputControls(busy); toolsButton->setEnabled(!busy);
     engine->setEnabled(!busy);ffmpeg->setEnabled(!busy);ffprobe->setEnabled(!busy);
     verifyFirst->setEnabled(!busy);
+    if(busy)reconstructBed->setEnabled(false);
     if(busy) {settingsPanel->hide();layout->setEnabled(false);sample->setEnabled(false);container->setEnabled(false);mono->setEnabled(false);bwf->setEnabled(false);fps->setEnabled(false);presentation->setEnabled(false);}
     else updateOptions();
 }
@@ -535,7 +541,7 @@ void Window::startBatch(){
     }
     options.mode=static_cast<oa::Mode>(mode->currentIndex());options.layout=utf8(layout->currentText());
     options.sample=utf8(sample->currentData().toString());options.presentation=utf8(presentation->currentData().toString());options.container=utf8(container->currentData().toString());
-    options.fps=utf8(fps->currentText());options.mono=mono->isChecked();options.bwf=bwf->isChecked();doVerify=verifyFirst->isChecked();
+    options.fps=utf8(fps->currentText());options.mono=mono->isChecked();options.bwf=bwf->isChecked();options.reconstructBed=reconstructBed->isChecked()&&(options.mode==oa::Mode::Adm||options.mode==oa::Mode::Damf);doVerify=verifyFirst->isChecked();
     jobs.clear();for(int r=0;r<table->rowCount();r++){
         auto* c=qobject_cast<QComboBox*>(table->cellWidget(r,StreamColumn));if(c&&c->count()>0)jobs.enqueue(r);
     }
@@ -585,6 +591,8 @@ void Window::beginInfo(){
 void Window::beginDecode(){
     QDir d(jobDir);const auto target=exportTarget(d,source,options);
     reportPath=d.filePath("decode-report.json");
+    if(options.reconstructBed&&codec!="truehd")
+        append("Experimental bed reconstruction is TrueHD-only; preserving original objects for this source.");
     try{
         auto args=oa::decode(utf8(raw),utf8(target),utf8(reportPath),utf8(d.filePath("metadata-loss.json")),utf8(codec),options);
         setRowStatus("Decoding");launch(Stage::Decode,resolved(engine,"oadec"),args,"Decoding / writing output…");

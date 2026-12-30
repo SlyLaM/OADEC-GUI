@@ -23,7 +23,7 @@ private:
     enum class Stage { Idle, Probe, Demux, Info, Verify, Decode };
     QTableWidget* table;
     QComboBox *mode,*layout,*sample,*presentation,*container,*fps;
-    QCheckBox *mono,*bwf,*verifyFirst,*sameAsSource;
+    QCheckBox *mono,*bwf,*verifyFirst,*sameAsSource,*reconstructBed;
     QLineEdit *output,*engine,*ffmpeg,*ffprobe;
     QLabel *status,*detail;
     QProgressBar* progress;

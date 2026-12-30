@@ -10,7 +10,7 @@ runs:
         path: |
           bundled-tools
           bundled-sources
-        key: engines-v2-macos12-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-oadec.sh', 'scripts/build-ffmpeg.sh', '.github/actions/bundle-tools/action.yml') }}
+        key: engines-v2-macos12-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-oadec.sh', 'patches/*.patch', 'scripts/build-ffmpeg.sh', '.github/actions/bundle-tools/action.yml') }}
     - name: Keep upstream source files in their original line endings on Windows
       if: runner.os == 'Windows' && steps.engine-cache.outputs.cache-hit != 'true'
       shell: bash
@@ -19,7 +19,7 @@ runs:
       if: steps.engine-cache.outputs.cache-hit != 'true'
       with:
         repository: blast1see/oadec
-        ref: e99b48296edc7129fe2e387522574b217942ebec
+        ref: 8f47ba17708561dd12dd1b47a92db77ca38af2b2
         path: _deps/oadec
         persist-credentials: false
     - uses: actions/checkout@v4
@@ -29,7 +29,7 @@ runs:
         ref: 8ae0b34901ba60a802f183ee75a250a9fc3e09a5
         path: _deps/ffmpeg
         persist-credentials: false
-    - name: Build oadec 0.21.0 and collect sources
+    - name: Build oadec 0.22.0 and collect sources
       if: steps.engine-cache.outputs.cache-hit != 'true'
       shell: bash
       run: bash scripts/build-oadec.sh

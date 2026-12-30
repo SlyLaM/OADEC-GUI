@@ -1,0 +1,558 @@
+diff --git a/crates/oadec-cli/src/lib.rs b/crates/oadec-cli/src/lib.rs
+index 8fbbacf..a20b6c8 100644
+--- a/crates/oadec-cli/src/lib.rs
++++ b/crates/oadec-cli/src/lib.rs
+@@ -403,6 +403,9 @@ enum Command {
+         /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
+         #[arg(long)]
+         no_bed_conform: bool,
++        /// Experimental TrueHD ADM/DAMF: reclassify only static point objects at free standard bed positions.
++        #[arg(long)]
++        reconstruct_bed: bool,
+         /// DAMF: write every metadata update as an event, even unchanged ones.
+         #[arg(long)]
+         all_events: bool,
+@@ -1229,6 +1232,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
+             threads,
+             metadata_only,
+             no_bed_conform,
++            reconstruct_bed,
+             all_events,
+             dolby_origin_tag,
+             loss_report,
+@@ -1346,6 +1350,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
+             // An option that is absent is told from one given at its default,
+             // which is what lets one that does not apply be refused.
+             let given_for_objects = no_bed_conform
++                || reconstruct_bed
+                 || all_events
+                 || loss_report.is_some()
+                 || isf.is_some()
+@@ -1741,6 +1746,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
+                     damf::check_interpolation(adm_interpolation.into(), dolby_origin_tag)
+                 }) {
+                     Err(e)
++                } else if reconstruct_bed && eac3::is_eac3(&source).unwrap_or(false) {
++                    Err(anyhow::anyhow!("--reconstruct-bed is experimental and currently requires TrueHD Atmos"))
+                 } else if given_for_objects && !matches!(format, Format::Damf | Format::Adm) {
+                     // Samples have nowhere to carry any of them.
+                     Err(anyhow::anyhow!(api::OBJECT_OPTIONS_ARE_OBJECTS))
+@@ -1998,9 +2005,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
+                         split: on_layout_change == Some(LayoutChange::Split),
+                         threads,
+                     };
+-                    if object_report.enabled() || events::active() {
++                    if object_report.enabled() || events::active() || reconstruct_bed {
+                         return joc_compat_does_nothing(joc_compat_given, err, |err| {
+-                            object_report::truehd(&source, &output, &options, object_report, err)
++                            object_report::truehd(&source, &output, &options, object_report, reconstruct_bed, err)
+                         });
+                     }
+                     joc_compat_does_nothing(joc_compat_given, err, |err| {
+diff --git a/crates/oadec-cli/src/object_report.rs b/crates/oadec-cli/src/object_report.rs
+index aad4026..dd93b54 100644
+--- a/crates/oadec-cli/src/object_report.rs
++++ b/crates/oadec-cli/src/object_report.rs
+@@ -133,7 +133,8 @@ impl Asked<'_> {
+                         .filter_map(|part| part.as_str().map(PathBuf::from))
+                         .collect();
+                     made.extend(loss_report.map(Path::to_path_buf));
+-                    let input = source.output_guard()?;
++                    let input = source.output_guard()
++                        .with_context(|| format!("rechecking source identity before writing {}", path.display()))?;
+                     input
+                         .check_sidecar(path)
+                         .map_err(anyhow::Error::from)
+@@ -155,13 +156,14 @@ pub(crate) fn truehd(
+     base: &Path,
+     opts: &Options,
+     asked: Asked<'_>,
++    reconstruct_bed: bool,
+     err: &mut dyn Write,
+ ) -> Result<Verdict> {
+-    if !asked.enabled() && !crate::events::active() {
++    if !asked.enabled() && !crate::events::active() && !reconstruct_bed {
+         return damf::run(source, base, opts, err);
+     }
+     asked.check(source, base, opts)?;
+-    let written = damf::write(source, base, opts, err)?;
++    let written = damf::write_reconstruct(source, base, opts, reconstruct_bed, err)?;
+     written.print_summary(err)?;
+     written.write_loss_report()?;
+     let data = (asked.enabled() || crate::events::active()).then(|| written.output_report());
+@@ -169,7 +171,7 @@ pub(crate) fn truehd(
+         source,
+         data,
+         opts.loss_report.as_deref(),
+-        written.findings()?,
++        written.findings().with_context(|| format!("checking decoded source {}", source.name()))?,
+         err,
+     )
+ }
+diff --git a/crates/oadec-engine/src/damf.rs b/crates/oadec-engine/src/damf.rs
+index db89a78..fb3e66c 100644
+--- a/crates/oadec-engine/src/damf.rs
++++ b/crates/oadec-engine/src/damf.rs
+@@ -38,6 +38,9 @@ use crate::vouch::{Ear, Lookout};
+ #[path = "damf_clock.rs"]
+ mod clock;
+ 
++#[path = "reconstruct_bed.rs"]
++mod reconstruct_bed;
++
+ /// The object formats always decode the object presentation (3); a
+ /// `--presentation` that says otherwise used to be accepted and ignored.
+ pub fn check_presentation(format: Format, presentation: Option<usize>) -> Result<()> {
+@@ -1206,6 +1209,7 @@ pub(crate) fn program_from_major_sync(ms: &MajorSync) -> Result<Program> {
+ /// many.
+ pub(crate) struct Sink {
+     writer: Option<Writer>,
++    reconstruction: Option<reconstruct_bed::Plan>,
+     ids: BTreeSet<u32>,
+     left_out: u64,
+     left_out_ids: BTreeSet<u32>,
+@@ -1273,6 +1277,7 @@ impl Sink {
+     fn new(writer: Writer, program: &Program, rate: u32) -> Self {
+         Self {
+             writer: Some(writer),
++            reconstruction: None,
+             ids: program_elements(program)
+                 .iter()
+                 .filter_map(|e| e.id)
+@@ -1411,6 +1416,16 @@ impl Sink {
+         event: &Event,
+         truehd: Option<crate::render::TrueHdEventTime>,
+     ) -> io::Result<()> {
++        let translated;
++        let event = if let Some(plan) = &self.reconstruction {
++            translated = match plan.event(event)? {
++                Some(event) => event,
++                None => return Ok(()),
++            };
++            &translated
++        } else {
++            event
++        };
+         // a render counts the events it has no element for itself
+         if !matches!(self.writer, Some(Writer::Render(_))) && !self.ids.contains(&event.id) {
+             self.left_out += 1;
+@@ -1432,6 +1447,15 @@ impl Sink {
+         rows: impl Iterator<Item = &'a [i32]>,
+         elements: usize,
+     ) -> io::Result<()> {
++        if let Some(plan) = &self.reconstruction {
++            let reordered = rows.map(|row| plan.row(row)).collect::<io::Result<Vec<_>>>()?;
++            let rows = reordered.iter().map(|row| &row[..elements]);
++            return match self.writer() {
++                Writer::Damf(w) => w.write_frames(rows, elements),
++                Writer::Adm(w) => w.write_frames(rows, elements),
++                Writer::Render(_) => unreachable!("reconstruction is only for object masters"),
++            };
++        }
+         match self.writer() {
+             Writer::Damf(w) => w.write_frames(rows, elements),
+             Writer::Adm(w) => w.write_frames(rows, elements),
+@@ -1704,6 +1728,7 @@ fn give_up(
+ /// the checks of `verify` that ran beside it still to be heard.
+ #[derive(Debug)]
+ pub struct Written {
++    bed_reconstruction: Option<serde_json::Value>,
+     opts: Options,
+     input: crate::output::OutputGuard,
+     stopped: Option<ConfigStop>,
+@@ -1862,6 +1887,9 @@ impl Written {
+         report["units"] = serde_json::json!(self.pass.stats.units);
+         report["bytes"] = serde_json::json!(self.pass.file_bytes);
+         report["format"] = serde_json::json!("TrueHD");
++        if let Some(reconstruction) = &self.bed_reconstruction {
++            report["bed_reconstruction"] = reconstruction.clone();
++        }
+         if let Some(to) = &self.opts.render {
+             report["object_output"]["render_timing"] = serde_json::json!(to.timing.name());
+         }
+@@ -2167,6 +2195,7 @@ struct SetPlace<'a> {
+     name: &'a str,
+     rate: u32,
+     opts: &'a Options,
++    reconstruction: Option<&'a reconstruct_bed::Plan>,
+     input: &'a crate::output::OutputGuard,
+     asked_warp: Option<Warp>,
+     asked_trim: Option<TrimMode>,
+@@ -2398,10 +2427,15 @@ fn open_set(
+     let first = ahead.whole.as_ref().filter(|_| looked);
+     // a set whose files cannot be made fails the write, which takes back
+     // the sets before it
++    let plan = place.reconstruction;
++    if let Some(plan) = plan {
++        anyhow::ensure!(plan.matches(program), "experimental bed reconstruction: source programme changed after analysis");
++    }
++    let output_program = plan.map_or(program, |plan| &plan.program);
+     let mut sink = open_truehd_sink(
+         place.dir,
+         &set_name,
+-        program,
++        output_program,
+         place.rate,
+         opts,
+         first,
+@@ -2409,6 +2443,10 @@ fn open_set(
+         place.input,
+     )
+     .inspect_err(|e| sets.failed |= is_failed_write(e))?;
++    if let Some(plan) = plan {
++        sink.input_bed_channels = program.bed_channels().len();
++        sink.reconstruction = Some(plan.clone());
++    }
+     if let Some(code) = place.dialogue_level {
+         sink.dialogue_level(code);
+     }
+@@ -2575,8 +2613,44 @@ pub fn write(
+     base: &Path,
+     opts: &Options,
+     remarks: &mut dyn Write,
++) -> Result<Written> {
++    write_reconstruct(source, base, opts, false, remarks)
++}
++
++/// OADEC GUI: optionally reconstruct unambiguous static TrueHD objects into
++/// the standard bed. The ordinary decode is unchanged when not requested.
++pub fn write_reconstruct(
++    source: &Source,
++    base: &Path,
++    opts: &Options,
++    reconstruct: bool,
++    remarks: &mut dyn Write,
+ ) -> Result<Written> {
+     check_metadata_options(opts)?;
++    let (reconstruction, bed_reconstruction) = if reconstruct {
++        anyhow::ensure!(!source.is_once() && !opts.metadata_only && opts.render.is_none()
++            && !opts.split && opts.bed_conform,
++            "--reconstruct-bed requires a seekable TrueHD source and a single standard-bed ADM or DAMF export");
++        writeln!(remarks, "Experimental bed reconstruction: analysing every object metadata update...")?;
++        match reconstruct_bed::scan(source) {
++            Ok(Some(plan)) => {
++                let report = plan.report();
++                writeln!(remarks, "Experimental bed reconstruction: {}", report)?;
++                (Some(plan), Some(report))
++            }
++            result => {
++                let reason = match result {
++                    Ok(None) => "no unambiguous static objects match a free bed channel".to_string(),
++                    Err(error) => format!("{error:#}"),
++                    Ok(Some(_)) => unreachable!(),
++                };
++                writeln!(remarks, "Experimental bed reconstruction not applied: {reason}; preserving original objects")?;
++                (None, Some(json!({"experimental": true, "promoted": [], "reason": reason})))
++            }
++        }
++    } else {
++        (None, None)
++    };
+     // refused before anything is read or made, as the sink would refuse it
+     if opts.adm && opts.trim_mode.is_some() {
+         return Err(crate::calls::refusal(TRIM_MODE_IS_DAMF));
+@@ -2757,6 +2831,7 @@ pub fn write(
+                             name: &name,
+                             rate,
+                             opts,
++                            reconstruction: reconstruction.as_ref(),
+                             input: &input_guard,
+                             asked_warp,
+                             asked_trim,
+@@ -2895,6 +2970,7 @@ pub fn write(
+                     name: &name,
+                     rate,
+                     opts,
++                    reconstruction: reconstruction.as_ref(),
+                     input: &input_guard,
+                     asked_warp,
+                     asked_trim,
+@@ -3235,6 +3311,7 @@ pub fn write(
+         summary = Some(header_summary);
+     }
+     Ok(Written {
++        bed_reconstruction,
+         opts: opts.clone(),
+         input: if opts.loss_report.is_some() {
+             input_guard
+diff --git a/crates/oadec-engine/src/reconstruct_bed.rs b/crates/oadec-engine/src/reconstruct_bed.rs
+new file mode 100644
+index 0000000..c758727
+--- /dev/null
++++ b/crates/oadec-engine/src/reconstruct_bed.rs
+@@ -0,0 +1,275 @@
++//! OADEC GUI experimental TrueHD bed reconstruction.
++//! Only a full programme of unambiguous, fixed, unity-gain point objects is
++//! eligible. No PCM is mixed, duplicated or synthesized.
++use std::collections::BTreeMap;
++use std::io;
++
++use anyhow::{Context, Result, ensure};
++use oadec_emdf::oamd::{BedChannel, Distance, Gain, Oamd};
++use oadec_spatial::program::{
++    ElementState, ObjectState, STANDARD_BED, bed_channel_id, damf_channel_name,
++};
++use oadec_spatial::{Event, Program, Timeline};
++use oadec_truehd::{AccessUnit, StreamConfig};
++
++use super::{evolution, program_from_major_sync};
++use crate::{input, source::Source};
++
++// DAMF room coordinates, in the same canonical order as the Atmos ADM bed.
++// Never infer an LFE from a point object.
++fn channel(s: &ObjectState) -> Option<BedChannel> {
++    if !s.active || s.gain != Gain::Db(0) || s.importance != 1.0
++        || s.size != [0.0; 3] || s.zones != 0 || s.trim_bypass
++        || s.screen_factor != 0.0 || s.depth_factor != 0.25 || s.snap
++    {
++        return None;
++    }
++    use BedChannel::*;
++    let positions = [
++        (L, [-1., 1., 0.]), (R, [1., 1., 0.]), (C, [0., 1., 0.]),
++        (Ls, [-1., 0., 0.]), (Rs, [1., 0., 0.]),
++        (Lb, [-1., -1., 0.]), (Rb, [1., -1., 0.]),
++        (Tsl, [-1., 0., 1.]), (Tsr, [1., 0., 1.]),
++    ];
++    positions.into_iter().find_map(|(ch, p)| {
++        ((p[2] == 0.0 || s.elevation)
++            && s.pos.iter().zip(p).all(|(a,b)| (*a - b).abs() <= 1e-6))
++            .then_some(ch)
++    })
++}
++
++// None is permanent: an object that ever moves or has an incompatible
++// attribute cannot later become a bed just because it returns to a position.
++#[derive(Default)]
++struct Observed(BTreeMap<u32, Option<BedChannel>>);
++impl Observed {
++    fn event(&mut self, event: &Event) {
++        if let ElementState::Object(s) = &event.state {
++            let current = channel(s);
++            self.0.entry(event.id).and_modify(|old| {
++                if *old != current { *old = None; }
++            }).or_insert(if event.sample_pos == 0 { current } else { None });
++        }
++    }
++
++    fn reject(&mut self, id: u32) { self.0.insert(id, None); }
++}
++
++#[derive(Debug, Clone)]
++pub(super) struct Plan {
++    original: Program,
++    pub(super) program: Program,
++    // Output coded column -> original coded column.
++    order: Vec<usize>,
++    // Input object ID -> output bed channel (promoted objects only).
++    promoted: BTreeMap<u32, BedChannel>,
++    // Remaining object IDs are compacted after promotion.
++    ids: BTreeMap<u32, u32>,
++}
++
++impl Plan {
++    fn build(original: &Program, seen: &Observed) -> Option<Self> {
++        let beds = original.bed_channels();
++        if original.isf_objects != 0 || original.beds.len() > 1
++            || original.elements() > 16 || original.repeated_bed_channel().is_some()
++            || beds.iter().any(|ch| !STANDARD_BED.contains(ch))
++        { return None; }
++        let mut chosen = BTreeMap::new();
++        for (id, candidate) in &seen.0 {
++            if let Some(ch) = candidate
++                && !beds.contains(ch)
++                && seen.0.values().filter(|c| **c == Some(*ch)).count() == 1
++            {
++                chosen.insert(*id, *ch);
++            }
++        }
++        if chosen.is_empty() { return None; }
++        let mut order = Vec::new();
++        let mut new_bed = Vec::new();
++        for ch in STANDARD_BED {
++            if let Some(i) = beds.iter().position(|old| *old == ch) {
++                new_bed.push(ch);
++                order.push(i);
++            } else if let Some((&id, _)) = chosen.iter().find(|(_, v)| **v == ch) {
++                let i = (beds.len()..original.elements())
++                    .find(|i| original.element_id(*i) == Some(id))?;
++                new_bed.push(ch);
++                order.push(i);
++            }
++        }
++        let program = Program {
++            beds: vec![new_bed],
++            isf_index: None,
++            isf_objects: 0,
++            dynamic_objects: original.dynamic_objects.checked_sub(chosen.len())?,
++        };
++        let mut ids = BTreeMap::new();
++        for i in beds.len()..original.elements() {
++            let old = original.element_id(i)?;
++            if !chosen.contains_key(&old) {
++                ids.insert(old, program.element_id(order.len())?);
++                order.push(i);
++            }
++        }
++        if order.len() != original.elements() { return None; }
++        Some(Self { original: original.clone(), program, order, promoted: chosen, ids })
++    }
++
++    pub(super) fn matches(&self, program: &Program) -> bool { &self.original == program }
++
++    pub(super) fn report(&self) -> serde_json::Value {
++        serde_json::json!({
++            "experimental": true,
++            "promoted": self.promoted.iter().map(|(id,ch)| serde_json::json!({
++                "source_element_id": id, "bed_channel": damf_channel_name(*ch),
++                "output_element_id": bed_channel_id(*ch)
++            })).collect::<Vec<_>>(),
++            "remaining_object_ids": self.ids,
++            "input_coded_channels": self.original.elements(),
++            "output_coded_channels": self.program.elements(),
++            "warning": "Heuristic reclassification, not recovery of the original bed; cinema rendering may differ."
++        })
++    }
++
++    // Static unity-gain bed channels need no automation; preserve all events
++    // and timing of the remaining objects and every original bed channel.
++    pub(super) fn event(&self, event: &Event) -> io::Result<Option<Event>> {
++        if let Some(ch) = self.promoted.get(&event.id) {
++            if !matches!(&event.state, ElementState::Object(s) if channel(s) == Some(*ch)) {
++                return Err(io::Error::new(io::ErrorKind::InvalidData,
++                    "experimental bed reconstruction: object changed after analysis"));
++            }
++            return Ok(None);
++        }
++        let mut event = event.clone();
++        if let Some(id) = self.ids.get(&event.id) { event.id = *id; }
++        Ok(Some(event))
++    }
++
++    pub(super) fn row(&self, row: &[i32]) -> io::Result<[i32; 16]> {
++        if row.len() != self.order.len() {
++            return Err(io::Error::new(io::ErrorKind::InvalidData,
++                "experimental bed reconstruction: PCM channel count changed"));
++        }
++        let mut out = [0; 16];
++        for (dst, src) in self.order.iter().enumerate() { out[dst] = row[*src]; }
++        Ok(out)
++    }
++}
++
++// Metadata-only pass: inspect every access unit and all object updates, not
++// just the beginning/end of the file. A framing/assignment/metadata failure
++// makes the heuristic unavailable. Normal decoding remains available.
++pub(super) fn scan(source: &Source) -> Result<Option<Plan>> {
++    let mut config: Option<StreamConfig> = None;
++    let mut program = None;
++    let mut timeline = Timeline::new(true);
++    let mut seen = Observed::default();
++    let mut units = 0u64;
++    let mut payloads = 0u64;
++    let pass = input::for_each_unit(source, |unit| {
++        ensure!(unit.gap_before.is_none(), "gap in source");
++        let (au, next) = AccessUnit::parse(&unit.bytes, config.as_ref())?;
++        ensure!(config.as_ref().and_then(|old| old.incompatible_with(&next)).is_none(),
++            "source configuration changes");
++        config = Some(next);
++        if let Some(ms) = au.major_sync.as_ref() {
++            let p = program_from_major_sync(ms)?;
++            ensure!(program.as_ref().is_none_or(|old| old == &p), "source programme changes");
++            program = Some(p);
++        }
++        if let Some(container) = evolution(&au)? {
++            for payload in container.payloads.iter().filter(|p| p.id == oadec_emdf::container::PAYLOAD_ID_OAMD) {
++                let oamd = Oamd::parse(&payload.data)?;
++                let p = Program::from_oamd(&oamd);
++                ensure!(program.as_ref() == Some(&p), "OAMD channel assignment differs");
++                let objects = oamd.object_element().context("no object metadata element")?;
++                if payloads == 0 {
++                    ensure!(units == 0 && payload.config.sample_offset.unwrap_or(0) == 0
++                        && objects.timing.sample_offset == 0
++                        && objects.timing.blocks.first().is_some_and(|b| b.block_offset_factor == 0),
++                        "initial object positions are not available at sample zero");
++                }
++                // Extras not represented in ObjectState: reject all affected
++                // objects, including updates earlier in a multi-block payload.
++                let ext = oamd.extended_object_element();
++                let bed_count = p.bed_channels().len();
++                for (index, blocks) in objects.objects.iter().enumerate() {
++                    if index < bed_count + p.isf_objects { continue; }
++                    if let Some(id) = p.element_id(index) {
++                        if blocks.iter().any(|b| b.render.distance != Distance::Unspecified
++                            || b.render.screen_ref.is_some() || !b.additional_table_data.is_empty())
++                            || ext.and_then(|x| x.divergence.as_ref())
++                                .and_then(|v| v.get(index))
++                                .is_some_and(|v| v.iter().any(|&d| d != 0.0))
++                            || ext.is_some_and(|x| x.reserved_divergence.iter().chain(&x.reserved_divergence_codes)
++                                .any(|v| v.object == index))
++                        { seen.reject(id); }
++                    }
++                }
++                // Only state is examined here, not event timing. A monotonic
++                // non-overlapping base leaves all blocks in their coded order.
++                timeline.push(&oamd, units * 65536, 0, |event| seen.event(event))?;
++                payloads += 1;
++            }
++        }
++        units += 1;
++        Ok(())
++    })?;
++    ensure!(pass.stats.skipped_bytes == 0 && pass.trailing_bytes == 0,
++        "incomplete source framing");
++    let Some(program) = program else { return Ok(None); };
++    if payloads == 0 { return Ok(None); }
++    Ok(Plan::build(&program, &seen))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn program() -> Program {
++        Program { beds: vec![vec![BedChannel::LFE]], isf_index: None,
++                  isf_objects: 0, dynamic_objects: 4 }
++    }
++    fn event(id: u32, pos: [f32;3]) -> Event {
++        Event { id, sample_pos: 0, previous: None,
++            state: ElementState::Object(ObjectState { active: true, pos, snap: false,
++                elevation: true, zones: 0, size: [0.;3], importance: 1.0, gain: Gain::Db(0),
++                ramp: 250, trim_bypass: false, screen_factor: 0.0, depth_factor: 0.25 }) }
++    }
++    #[test]
++    fn moves_only_unambiguous_static_columns_and_remaps_remaining_events() {
++        let p = program();
++        let ids: Vec<_> = (1..5).map(|i| p.element_id(i).unwrap()).collect();
++        let mut observed = Observed::default();
++        observed.event(&event(ids[0], [-1.,1.,0.]));
++        observed.event(&event(ids[1], [0.,1.,0.]));
++        observed.event(&event(ids[1], [0.,0.,0.])); // moved and returned
++        observed.event(&event(ids[1], [0.,1.,0.]));
++        observed.event(&event(ids[2], [1.,0.,1.]));
++        observed.event(&event(ids[3], [0.,0.,0.]));
++        let plan = Plan::build(&p, &observed).unwrap();
++        assert_eq!(plan.program.bed_channels(), vec![BedChannel::L, BedChannel::LFE, BedChannel::Tsr]);
++        assert_eq!(plan.program.dynamic_objects, 2);
++        assert_eq!(&plan.row(&[9,1,2,3,4]).unwrap()[..5], &[1,9,3,2,4]);
++        assert!(plan.event(&event(ids[0], [-1.,1.,0.])).unwrap().is_none());
++        assert!(plan.event(&event(ids[0], [0.,0.,0.])).is_err());
++        let mut moving = event(ids[3], [0.,0.,0.]);
++        moving.sample_pos = 48000;
++        let remapped = plan.event(&moving).unwrap().unwrap();
++        assert_eq!(remapped.id, plan.program.element_id(4).unwrap());
++        assert_eq!(remapped.sample_pos, 48000);
++        assert_eq!(remapped.state, event(ids[3],[0.,0.,0.]).state);
++        assert!(plan.row(&[1,2]).is_err());
++    }
++    #[test]
++    fn duplicate_positions_and_nonunity_objects_are_not_promoted() {
++        let p = program();
++        let mut observed = Observed::default();
++        for i in 1..=2 { observed.event(&event(p.element_id(i).unwrap(), [0.,1.,0.])); }
++        let mut e = event(p.element_id(3).unwrap(), [-1.,1.,0.]);
++        if let ElementState::Object(s) = &mut e.state { s.gain = Gain::Db(-3); }
++        observed.event(&e);
++        assert!(Plan::build(&p, &observed).is_none());
++    }
++}

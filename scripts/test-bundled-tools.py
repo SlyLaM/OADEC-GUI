@@ -26,7 +26,10 @@ with tempfile.TemporaryDirectory(prefix="oadec-gui-smoke-") as work:
     bitstream = root / "selected.ec3"
     output = root / "decoded.wav"
     report = root / "report.json"
-    print(call("oadec", "--version").stdout.strip())
+    version = call("oadec", "--version").stdout.strip()
+    print(version)
+    assert "0.22.0" in version
+    assert "--reconstruct-bed" in call("oadec", "decode", "--help").stdout
     print(call("ffmpeg", "-version").stdout.splitlines()[0])
     print(call("ffprobe", "-version").stdout.splitlines()[0])
     call("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", source,
