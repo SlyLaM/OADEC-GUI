@@ -42,7 +42,7 @@ foreach ($flag in @("--verify-bundled-tools", "--smoke-test")) {
     $app = Start-Process -FilePath (Resolve-Path "dist/OADEC-GUI.exe") -ArgumentList $flag -Wait -PassThru
     if ($app.ExitCode -ne 0) { throw "GUI check $flag failed: $($app.ExitCode)" }
 }
-Copy-Item README.md,LICENSE dist/
+Copy-Item README.md,CHANGELOG.md,LICENSE dist/
 Copy-Item third-party/* dist/
 Copy-Item bundled-sources dist/sources -Recurse
 New-Item -ItemType Directory -Force dist/sources/build-scripts | Out-Null

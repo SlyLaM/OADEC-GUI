@@ -134,7 +134,7 @@ private:
 };
 }
 Window::Window(QWidget* parent):QMainWindow(parent) {
-    setWindowTitle("OADEC GUI  •  0.2.0");
+    setWindowTitle(QStringLiteral("OADEC GUI  •  %1").arg(QCoreApplication::applicationVersion()));
     setMinimumSize(860,650); resize(1080,820); setAcceptDrops(true);
     auto* central=new QWidget; setCentralWidget(central);
     auto* outer=new QVBoxLayout(central); outer->setContentsMargins(20,16,20,16); outer->setSpacing(10);

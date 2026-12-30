@@ -19,7 +19,7 @@ codesign --force --deep --sign - "$app"
 codesign --verify --deep "$app"
 QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/OADEC-GUI" --verify-bundled-tools
 QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/OADEC-GUI" --smoke-test
-cp README.md LICENSE dist/
+cp README.md CHANGELOG.md LICENSE dist/
 cp third-party/* dist/
 cp -R bundled-sources dist/sources
 mkdir -p dist/sources/build-scripts

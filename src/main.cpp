@@ -8,7 +8,7 @@ int main(int argc,char** argv) {
     QApplication app(argc,argv);
     app.setApplicationName("OADEC GUI");
     app.setOrganizationName("SlyLaM");
-    app.setApplicationVersion("0.2.0");
+    app.setApplicationVersion(QStringLiteral(OADEC_GUI_VERSION));
     app.setStyle(QStyleFactory::create("Fusion"));
     QPalette p;
     p.setColor(QPalette::Window,QColor("#1c2026"));

@@ -1,40 +1,102 @@
 # OADEC GUI
 
-Native desktop frontend for [oadec](https://github.com/blast1see/oadec), an independent object-audio decoder by blast1see. Built in C++17 and Qt 6 Widgets, with a graphite interface. Not affiliated with Dolby Laboratories.
+[![Build OADEC GUI](https://github.com/SlyLaM/OADEC-GUI/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/SlyLaM/OADEC-GUI/actions/workflows/build.yml)
 
-**Preview (0.2.0).** Native packages include the decoder, FFmpeg and FFprobe. Command generation and a synthetic E-AC-3 → PCM round-trip are tested in CI. Real Atmos exports and compatibility with individual Dolby/DAW versions must still be validated; no equivalent-to-master guarantee.
+**Native object-audio decoder for macOS and Windows — 0.3.0 preview.**
 
-## What it does
+OADEC GUI is a C++17 / Qt 6 Widgets desktop frontend for [oadec](https://github.com/blast1see/oadec), the independent object-audio decoder by blast1see. Decode supported TrueHD Atmos and E-AC-3 JOC streams into reconstructed object masters or PCM for post-production, inspection and playback.
 
-- Import raw `.thd`, `.truehd`, `.mlp`, `.ec3`, `.eac3`, `.ac3` or video/audio containers.
-- Use FFprobe to list supported tracks and select one stream per source file.
-- Demultiplex the chosen stream with FFmpeg stream copy, never re-encode. No DRM handling.
-- Inspect each elementary stream with oadec before export; optionally verify stream integrity.
-- Export ADM BWF, DAMF, speaker renders (2.0 through 9.1.6), or PCM channel presentations.
-- Optional experimental TrueHD bed reconstruction for ADM and DAMF, off by default.
-- Select PCM container, bit depth, split mono, and DAMF frame rate. Show per-stage progress, support sequential batches and cancellation.
-- Save source info, engine reports, metadata loss reports for ADM/DAMF, and activity logs alongside outputs. A unique subfolder per job protects existing exports. Unsuccessful and interrupted jobs retain an INCOMPLETE marker; inspect before using.
-- **Same as source**: save each export into its own new subfolder alongside that source, including mixed-directory batches. When unchecked, use the selected output directory.
+The bundles include the decoding engine, FFmpeg and FFprobe. No Dolby software is included or required for decoding. This project is not affiliated with Dolby Laboratories.
 
-## Download and use
+> **Preview:** CI tests compilation, command generation, packaged binaries, GUI smoke checks and a synthetic E-AC-3-to-PCM round trip. Real-world ADM/DAMF interoperability and experimental bed reconstruction in Dolby Atmos Renderer still require validation. A distribution encode cannot recover the original production master.
 
-Download the appropriate ZIP from the [GitHub Actions artifacts](https://github.com/SlyLaM/OADEC-GUI/actions) of a successful build:
+## Download
 
-- macOS Apple Silicon: `OADEC-GUI-macOS-arm64`
-- macOS Intel: `OADEC-GUI-macOS-x64` (built after both primary platform CI jobs are green)
-- Windows 64-bit: `OADEC-GUI-Windows-x64`
+Open the [Build OADEC GUI workflow](https://github.com/SlyLaM/OADEC-GUI/actions/workflows/build.yml), select a run with a successful job for your platform, and download its artifact.
 
-Extract the whole archive. Launch **OADEC-GUI.app** on macOS or **OADEC-GUI.exe** on Windows. The packages contain Qt runtime libraries, the native oadec 0.22.0 decoder (OADEC GUI patch), and FFmpeg/FFprobe 8.0.3. macOS helpers are inside the .app; Windows helpers are in the sibling `tools/` folder. No separate audio tool installation or PATH configuration is needed. macOS builds are ad-hoc signed, not Apple-notarized. Use the usual OS software-verification and approval workflow for unsigned/not-notarized software.
+| Platform | Artifact |
+| --- | --- |
+| macOS Apple Silicon | `OADEC-GUI-macOS-arm64` |
+| macOS Intel | `OADEC-GUI-macOS-x64` (built only after Windows and Apple Silicon pass) |
+| Windows x64 | `OADEC-GUI-Windows-x64` |
 
-The default executable lookup prefers the bundled tools. If desired, use **Tools / Settings** to explicitly select alternate compatible binaries. Source builds without the bundled tools can fall back to PATH or standard Homebrew locations. No engine downloads or installation occur at application runtime.
+GitHub Actions wraps the packaged ZIP in an artifact download. Extract the outer archive and then the platform ZIP. The distribution ZIPs do not use password encryption.
 
-This project includes no DRM handling, AC-4 decoder, Dolby proprietary decoder or audio encoding workflow. The pinned third-party source and notices are placed in each distribution's `sources/` folder; see NOTICE.md.
+On macOS, launch **OADEC-GUI.app** in the extracted folder. On Windows, launch **OADEC-GUI.exe** and keep the accompanying DLLs, plugins and `tools/` directory in place. The macOS application is ad-hoc signed, not Apple-notarized; use your operating system's standard application verification and approval workflow.
+
+The macOS build targets macOS 12 or later; Intel and Apple Silicon have separate native packages. Windows packages use x64 MSVC. Current platform validation is shown by the workflow badge and per-job results, not by the preview version number.
+
+## Workflow
+
+1. Drag files into the source queue or select **Add files**. Import raw `.thd`, `.truehd`, `.mlp`, `.ec3`, `.eac3`, `.ac3` or supported media containers such as MKV, MP4, MOV and M2TS.
+2. Select an audio stream per file. FFprobe lists the available tracks. FFmpeg extracts the selected elementary stream by stream copy, without transcoding. OADEC probes its metadata before export.
+3. Choose an export mode and the corresponding settings. Optionally select **Verify source before export**.
+4. Choose an output directory or enable **Same as source** to export next to each input file, including in mixed-directory batches.
+5. Press **Decode & Export**. The batch runs sequentially with progress, cancellation, status and a detailed activity log.
+
+Remove idle queue entries with **Delete**, **Backspace**, **Remove selected**, or the **×** next to a filename. Removing an entry does not delete the source file. The interface scrolls when the window is too short to fit all controls, including when opening **Tools / Settings**.
+
+### Export modes
+
+| Mode | Output | Relevant settings |
+| --- | --- | --- |
+| ADM BWF — object master | BWF/RF64 `.wav` | Experimental bed reconstruction |
+| DAMF — Dolby Atmos file set | `.atmos`, `.atmos.audio`, `.atmos.metadata` | 24/25/30 fps; experimental bed reconstruction |
+| PCM — render to speakers | WAV/RF64, Wave64, CAF | 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4, 9.1.6; PCM sample format; split mono; BWF metadata for WAV |
+| PCM — decode channel presentation | WAV/RF64, Wave64, CAF | TrueHD/MLP presentation; PCM sample format; split mono; BWF metadata for WAV |
+
+PCM sample formats are 24-bit integer, 32-bit integer and 32-bit float. ADM and DAMF retain object/bed metadata instead of rendering to a fixed speaker layout; the speaker-layout and PCM controls are hidden for these modes. Object masters and speaker renders require supported Atmos streams. AC-3 and MLP can be used for compatible channel-presentation decoding.
+
+### Experimental bed reconstruction (TrueHD only)
+
+Distribution TrueHD Atmos can represent fixed speaker-position content as spatially coded objects rather than a production bed. The default engine preserves the decoded bed/object representation. With **Reconstruct bed (experimental — TrueHD only)** enabled for ADM or DAMF, the patched engine:
+
+- Scans the complete object metadata stream before exporting.
+- Identifies uniquely positioned, always-active, unity-gain point objects at canonical 7.1.2 bed positions, with compatible, unchanged metadata.
+- Reassigns their PCM columns into otherwise unused bed channels, without summing, duplicating or rendering the other objects.
+- Preserves objects that move, have incompatible metadata or cannot be assigned unambiguously. Skips reconstruction when a safe plan cannot be made.
+- Reports the result and source-element-to-bed channel mapping in the activity log and `decode-report.json` (`bed_reconstruction`).
+
+Disabled by default, available only with the patched TrueHD decoder. E-AC-3 JOC exports remain unchanged. This is a conservative heuristic, not recovery of the original production bed. In a cinema renderer, bed speaker arrays and fixed point objects may render differently; compare both versions before using the reconstructed master in a mix.
+
+### Naming, reports and failed exports
+
+Each job gets its own unique timestamped folder to avoid overwriting existing exports. Output base names use the source filename without its last extension. For example, `Example.mkv` produces `Example.wav` in ADM mode or the three `Example.atmos*` files in DAMF mode. PCM uses the selected container extension, with per-channel suffixes when split mono is selected.
+
+The output directory can contain:
+
+| File | Purpose |
+| --- | --- |
+| `source-info.txt` | Elementary-stream and Atmos inspection |
+| `verify-report.json` | Optional verification result |
+| `decode-report.json` | Engine decode/export report, including experimental mapping when applicable |
+| `metadata-loss.json` | ADM/DAMF metadata-loss report |
+| `activity.log` | Commands, progress events, diagnostics and job status |
+| `INCOMPLETE.txt` | Failed, interrupted or unfinished export |
+
+An export is considered complete only after the engine exits successfully and the expected files and reports are present. DAMF export failures can leave a three-file set that opens but is not confirmed complete. Do not ignore the marker; inspect the log and accompanying reports. The patched engine adds precise report-write diagnostics, but the previously reported real-world DAMF failure still needs a retest.
+
+## Included tools
+
+| Component | Bundled version |
+| --- | --- |
+| OADEC GUI | 0.3.0 preview |
+| oadec | 0.22.0 + OADEC GUI patch |
+| FFmpeg / FFprobe | 8.0.3 |
+| Qt | 6.8.3 |
+| Rust (engine build) | 1.99.1 |
+
+The app prefers bundled tools (macOS: inside the app; Windows: `tools/`). Open **Tools / Settings** to choose other compatible executables. Source builds can fall back to PATH and standard Homebrew locations. No downloads or installations happen at runtime.
+
+The application handles no DRM, does not include AC-4 support or a proprietary Dolby decoder, and does not encode Atmos.
 
 ## Build from source
 
+Requirements: C++17 compiler, Qt 6.5 or later, CMake 3.21 or later; compatible oadec, FFmpeg and FFprobe binaries for decoding.
+
 ### macOS
 
-Install Qt 6 (6.5 or later), CMake 3.21+, Xcode command line tools, oadec and FFmpeg. From Terminal in the repo, use the Qt path appropriate to your installation, e.g.:
+Install Xcode command line tools and Qt 6. Adjust the Qt installation path as needed.
 
 ```sh
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/macos" -DCMAKE_BUILD_TYPE=Release
@@ -45,7 +107,7 @@ open build/OADEC-GUI.app
 
 ### Windows
 
-Install Visual Studio 2022 C++ tools, CMake and Qt 6 MSVC x64, plus oadec and FFmpeg. From Developer PowerShell:
+Install Visual Studio 2022 C++ tools, CMake and Qt 6 MSVC x64. From Developer PowerShell:
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="C:/Qt/6.8.3/msvc2022_64"
@@ -54,9 +116,7 @@ ctest --test-dir build -C Release --output-on-failure
 & .\build\Release\OADEC-GUI.exe
 ```
 
-To reproduce the complete package, follow .github/workflows/build.yml and .github/actions/bundle-tools/action.yml. CI builds pinned engines from source, verifies their native architecture and tests the actual bundled programs. It caches the engines per operating system/architecture to avoid rebuilding unchanged source.
-
-### Command tests (no Qt required)
+### Command tests without Qt
 
 ```sh
 cmake -S . -B build-core -DOADEC_BUILD_GUI=OFF
@@ -64,14 +124,19 @@ cmake --build build-core
 ctest --test-dir build-core --output-on-failure
 ```
 
-## Notes for post-production
+To reproduce the full packages, follow [the build workflow](.github/workflows/build.yml) and [the bundled-tool action](.github/actions/bundle-tools/action.yml). CI builds the pinned engines from source, checks architectures, runs tests and packages all executables. The Intel macOS job depends on successful Windows and Apple Silicon builds.
 
-An ADM/DAMF reconstructed from a distribution encode contains the spatially coded elements, not the original production session or all original objects. E-AC-3 JOC is lossy. Check the metadata-loss report, channel mapping, source delay/offset, loudness and alignment. A PCM speaker render is not an ADM. Initial timecode is not recovered from the container by this version; extracted audio starts as decoded from the elementary stream. Set DAMF FPS to your project rate; this is not automatically inferred from video. PCM BWF metadata does not reconstruct original timecode. Core presentations are codec-dependent (inspect source info; 0/1/2 are not guaranteed to correspond to every layout). PCM presentation 3 is TrueHD object elements only, not a rendered speaker layout.
+## Post-production limitations
 
-**Reconstruct bed (experimental, TrueHD Atmos only)**: scans the entire metadata stream before writing. Only uniquely positioned, always-active, unity-gain point objects with unchanged canonical 7.1.2 coordinates and no incompatible metadata are promoted into otherwise unused bed channels. PCM columns are reassigned, not summed or duplicated; remaining objects retain their motion. A collision, unsupported programme, incomplete metadata, or no qualifying object leaves the original elements unchanged; details appear in the activity log and `decode-report.json`. No original pre-spatial-coding objects are recovered. Cinema bed arrays may sound different from point objects; compare the normal and experimental masters. E-AC-3 JOC exports remain unchanged. The option requires the patched bundled decoder.
+- An ADM or DAMF reconstructed from a distribution encode contains the decoded spatially coded elements, not the original production session or all original objects. E-AC-3 JOC is lossy.
+- Check channel mapping, delay/offset, loudness, alignment and the metadata-loss report. A speaker render is not an ADM.
+- Initial timecode is not recovered from the media container. Export starts as decoded from the elementary stream. DAMF FPS is manually selected; BWF metadata does not reconstruct original timecode.
+- TrueHD/MLP presentations depend on the stream; 0/1/2 do not guarantee a particular layout. Presentation 3 extracts TrueHD spatial elements, not a speaker render.
+- Test DAMF in Dolby Atmos Renderer and ADM import in Pro Tools. Dolby tools may require a particular ADM profile or origin metadata. This application neither forges Dolby origin tags nor bypasses validation.
 
-Prefer DAMF for testing in the Dolby Atmos Renderer, and test ADM import in Pro Tools; some Dolby tools restrict accepted ADM profile or origin metadata. This app does not forge Dolby origin tags or bypass validation. The engine's loss report does not guarantee no audible change. No test against a real Dolby decoder has been performed for this GUI.
+## Changes, support and licensing
 
-## License and attribution
-
-This frontend is released under GPL-3.0-only. See LICENSE. The independent upstream oadec engine is GPL-3.0-only and credited to [blast1see/oadec](https://github.com/blast1see/oadec). Bundled oadec, FFmpeg and Qt remain separate projects under their respective licenses. See third-party/NOTICE.md and the supplied source archives and license terms.
+- [Changelog](CHANGELOG.md) — changes by application version.
+- [Issues](https://github.com/SlyLaM/OADEC-GUI/issues) — for bugs, include the app version, platform, export mode and relevant diagnostic reports. Remove sensitive paths and do not attach copyrighted media.
+- [License](LICENSE) — OADEC GUI is GPL-3.0-only.
+- [Third-party notices](third-party/NOTICE.md) — upstream decoder, pinned versions, patches, runtime licences and corresponding source. Bundled tools remain separate projects distributed under their own licenses; source archives and notices are included with the packages.
