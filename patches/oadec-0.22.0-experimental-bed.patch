@@ -1,5 +1,5 @@
 diff --git a/crates/oadec-cli/src/lib.rs b/crates/oadec-cli/src/lib.rs
-index 8fbbacf..a20b6c8 100644
+index 8fbbacf..9e12fea 100644
 --- a/crates/oadec-cli/src/lib.rs
 +++ b/crates/oadec-cli/src/lib.rs
 @@ -403,6 +403,9 @@ enum Command {
@@ -45,12 +45,12 @@ index 8fbbacf..a20b6c8 100644
 +                    if object_report.enabled() || events::active() || reconstruct_bed {
                          return joc_compat_does_nothing(joc_compat_given, err, |err| {
 -                            object_report::truehd(&source, &output, &options, object_report, err)
-+                            object_report::truehd(&source, &output, &options, object_report, reconstruct_bed, err)
++                            object_report::truehd_reconstruct(&source, &output, &options, object_report, reconstruct_bed, err)
                          });
                      }
                      joc_compat_does_nothing(joc_compat_given, err, |err| {
 diff --git a/crates/oadec-cli/src/object_report.rs b/crates/oadec-cli/src/object_report.rs
-index aad4026..dd93b54 100644
+index aad4026..4fd27b8 100644
 --- a/crates/oadec-cli/src/object_report.rs
 +++ b/crates/oadec-cli/src/object_report.rs
 @@ -133,7 +133,8 @@ impl Asked<'_> {
@@ -63,14 +63,24 @@ index aad4026..dd93b54 100644
                      input
                          .check_sidecar(path)
                          .map_err(anyhow::Error::from)
-@@ -155,13 +156,14 @@ pub(crate) fn truehd(
-     base: &Path,
-     opts: &Options,
+@@ -157,11 +158,24 @@ pub(crate) fn truehd(
      asked: Asked<'_>,
-+    reconstruct_bed: bool,
      err: &mut dyn Write,
  ) -> Result<Verdict> {
 -    if !asked.enabled() && !crate::events::active() {
++    truehd_reconstruct(source, base, opts, asked, false, err)
++}
++
++/// Only an explicit object-master export can request reconstruction.
++/// Existing callers (including the PCM renderer) use the unmodified signature.
++pub(crate) fn truehd_reconstruct(
++    source: &Source,
++    base: &Path,
++    opts: &Options,
++    asked: Asked<'_>,
++    reconstruct_bed: bool,
++    err: &mut dyn Write,
++) -> Result<Verdict> {
 +    if !asked.enabled() && !crate::events::active() && !reconstruct_bed {
          return damf::run(source, base, opts, err);
      }
@@ -80,7 +90,7 @@ index aad4026..dd93b54 100644
      written.print_summary(err)?;
      written.write_loss_report()?;
      let data = (asked.enabled() || crate::events::active()).then(|| written.output_report());
-@@ -169,7 +171,7 @@ pub(crate) fn truehd(
+@@ -169,7 +183,7 @@ pub(crate) fn truehd(
          source,
          data,
          opts.loss_report.as_deref(),

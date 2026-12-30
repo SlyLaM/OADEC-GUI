@@ -5,10 +5,20 @@ expected=8f47ba17708561dd12dd1b47a92db77ca38af2b2
 test "$(git -C _deps/oadec rev-parse HEAD)" = "$expected"
 mkdir -p "$root/bundled-tools" "$root/bundled-sources"
 cd _deps/oadec
-patch="$root/patches/oadec-0.22.0-experimental-bed.patch"
+patch="$root/bundled-sources/oadec-0.22.0-experimental-bed.patch"
+# The outer repository is initially checked out before the engine's Windows
+# autocrlf setting is changed. Normalize only patch line endings, never its
+# context or contents, so git apply operates on identical bytes on both OSes.
+sed $'s/\r$//' < "$root/patches/oadec-0.22.0-experimental-bed.patch" > "$patch"
+if [[ "${RUNNER_OS:-}" == Windows ]]; then
+    # Upstream has eol=lf; explicitly refresh the three patched tracked files
+    # from the pinned index in case a Windows checkout used CRLF.
+    git -c core.autocrlf=false checkout-index --force -- \
+        crates/oadec-cli/src/lib.rs crates/oadec-cli/src/object_report.rs \
+        crates/oadec-engine/src/damf.rs
+fi
 git apply --check "$patch"
 git apply "$patch"
-cp "$patch" "$root/bundled-sources/"
 # Use the exact upstream toolchain and lockfile. Vendor dependencies so the
 # archive shipped next to the binary can be rebuilt without a registry fetch.
 rustup toolchain install 1.99.1 --profile minimal
