@@ -40,6 +40,33 @@ void writeText(const QString& p,const QByteArray& data) {
 QLabel* label(const QString& s) {
     auto* l=new QLabel(s); l->setStyleSheet("color:#9faeba;"); return l;
 }
+QString exportStem(const QString& input) {
+    const auto stem=QFileInfo(input).completeBaseName();
+    return stem.isEmpty()?QStringLiteral("source"):stem;
+}
+QString exportTarget(const QDir& dir,const QString& input,const oa::Options& options) {
+    auto name=exportStem(input);
+    if(options.mode==oa::Mode::Render||options.mode==oa::Mode::Channels)
+        name+="."+QString::fromStdString(options.container);
+    // ADM and DAMF take the complete base (including internal dots) and add their own suffixes.
+    return dir.filePath(name);
+}
+bool hasExportedAudio(const QDir& dir,const QString& input,const oa::Options& options) {
+    const auto stem=exportStem(input);
+    auto hasFile=[&](const QString& name,qint64 minimum=1){
+        const QFileInfo info(dir.filePath(name));return info.isFile()&&info.size()>=minimum;
+    };
+    if(options.mode==oa::Mode::Adm)return hasFile(stem+".wav",45);
+    if(options.mode==oa::Mode::Damf)return hasFile(stem+".atmos")&&hasFile(stem+".atmos.audio")&&hasFile(stem+".atmos.metadata");
+    const auto suffix="."+QString::fromStdString(options.container);
+    if(!options.mono)return hasFile(stem+suffix);
+    // Compare actual names instead of interpreting source characters like '[' as a glob.
+    for(const auto& file:dir.entryInfoList(QDir::Files)){
+        const auto name=file.fileName();
+        if(name.startsWith(stem+".")&&name.endsWith(suffix)&&name!=stem+suffix&&file.size()>0)return true;
+    }
+    return false;
+}
 QTableWidgetItem* cell(const QString& s) {
     auto* i=new QTableWidgetItem(s); i->setFlags(i->flags() & ~Qt::ItemIsEditable); return i;
 }
@@ -175,14 +202,21 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
     formatGroup->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
     mono=new QCheckBox("Split mono files"); bwf=new QCheckBox("BWF metadata");bwf->setChecked(true);
     verifyFirst=new QCheckBox("Verify source before export");
-    config->addWidget(label("Export"),0,0);config->addWidget(mode,0,1,1,3);
-    config->addWidget(label("Speaker layout"),1,0);config->addWidget(layout,1,1);
-    config->addWidget(label("PCM format"),1,2);config->addWidget(sample,1,3);
-    config->addWidget(label("Presentation (TrueHD / MLP)"),2,0);config->addWidget(presentation,2,1);
-    config->addWidget(label("PCM container"),2,2);config->addWidget(container,2,3);
-    config->addWidget(label("DAMF frame rate"),3,0);config->addWidget(fps,3,1);
-    auto* opts=new QHBoxLayout;opts->addWidget(mono);opts->addWidget(bwf);opts->addStretch();config->addLayout(opts,3,2,1,2);
-    config->addWidget(verifyFirst,4,0,1,4);
+    auto* exportLabel=label("Export");exportLabel->setBuddy(mode);
+    config->addWidget(exportLabel,0,0);config->addWidget(mode,0,1,1,3);
+    auto addOption=[&](const QString& title,QComboBox* field,int r,int c){
+        auto* caption=label(title);caption->setBuddy(field);
+        config->addWidget(caption,r,c);config->addWidget(field,r,c+1);
+    };
+    addOption("Speaker layout",layout,1,0);
+    addOption("Presentation (TrueHD / MLP)",presentation,2,0);
+    addOption("DAMF frame rate",fps,3,0);
+    addOption("PCM format",sample,4,0);addOption("PCM container",container,4,2);
+    auto* pcmOptions=new QWidget;pcmOptions->setObjectName("pcmExportOptions");
+    auto* opts=new QHBoxLayout(pcmOptions);opts->setContentsMargins(0,0,0,0);opts->addWidget(mono);opts->addWidget(bwf);opts->addStretch();
+    config->addWidget(pcmOptions,5,0,1,4);
+    config->addWidget(verifyFirst,6,0,1,4);
+    config->setColumnStretch(1,1);config->setColumnStretch(3,1);
     root->addWidget(formatGroup);
     connect(mode,&QComboBox::currentIndexChanged,this,[this]{updateOptions();});
     connect(container,&QComboBox::currentIndexChanged,this,[this]{updateOptions();});
@@ -286,6 +320,26 @@ bool Window::verifyOutputMode(){
     sameAsSource->setChecked(original);updateOutputControls(false);
     if(!automatic||!manual)return false;
 
+    // The output basename must survive internal dots, spaces and literal brackets.
+    const auto nameSource=dir.filePath("Original/Film.v2 [English].thd");
+    const auto stem=QStringLiteral("Film.v2 [English]");
+    const QDir testDir(dir.path());oa::Options naming;
+    if(exportTarget(testDir,nameSource,naming)!=testDir.filePath(stem)||hasExportedAudio(testDir,nameSource,naming))return false;
+    writeText(testDir.filePath(stem+".wav"),QByteArray(64,'a'));
+    if(!hasExportedAudio(testDir,nameSource,naming))return false;
+    naming.mode=oa::Mode::Damf;
+    if(exportTarget(testDir,nameSource,naming)!=testDir.filePath(stem))return false;
+    for(const auto& suffix:{".atmos",".atmos.audio",".atmos.metadata"})writeText(testDir.filePath(stem+suffix),QByteArray("test"));
+    if(!hasExportedAudio(testDir,nameSource,naming))return false;
+    naming.mode=oa::Mode::Render;naming.container="caf";
+    if(exportTarget(testDir,nameSource,naming)!=testDir.filePath(stem+".caf"))return false;
+    writeText(testDir.filePath(stem+".caf"),QByteArray("test"));
+    if(!hasExportedAudio(testDir,nameSource,naming))return false;
+    naming.mode=oa::Mode::Channels;naming.mono=true;
+    if(hasExportedAudio(testDir,nameSource,naming))return false;
+    writeText(testDir.filePath(stem+".L.caf"),QByteArray("test"));
+    if(!hasExportedAudio(testDir,nameSource,naming))return false;
+
     // The packaged --smoke-test also exercises the real layout at minimum size.
     // Opening Settings must not clip the export controls; scrolling is allowed.
     const auto previousSize=size();
@@ -296,22 +350,35 @@ bool Window::verifyOutputMode(){
     show();
     QApplication::processEvents();
     bool layoutOk=true;
-    for(bool open:{false,true,false}){
-        if(settingsPanel->isHidden()==open)toolsButton->click();
-        QApplication::processEvents();
-        if(settingsPanel->isVisible()!=open)layoutOk=false;
-        for(auto* combo:{mode,layout,sample,presentation,container,fps}){
-            scroll->ensureWidgetVisible(combo,0,0);
+    const int oldMode=mode->currentIndex();
+    for(int selected=0;selected<mode->count();selected++){
+        mode->setCurrentIndex(selected);
+        const bool pcm=selected==2||selected==3;
+        const QList<QPair<QComboBox*,bool>> visibility={{mode,true},{layout,selected==2},{sample,pcm},
+            {presentation,selected==3},{container,pcm},{fps,selected==1}};
+        for(bool open:{false,true,false}){
+            if(settingsPanel->isHidden()==open)toolsButton->click();
             QApplication::processEvents();
-            const QRect inViewport(combo->mapTo(scroll->viewport(),QPoint(0,0)),combo->size());
-            if(combo->height()<qMax(30,combo->sizeHint().height())||
-                !combo->parentWidget()->rect().contains(combo->geometry())||
-                !scroll->viewport()->rect().contains(inViewport)){
-                qCritical()<<"Export control clipped with Settings open:"<<open<<combo->currentText()<<combo->size()<<inViewport;
-                layoutOk=false;
+            if(settingsPanel->isVisible()!=open||mono->isVisible()!=pcm||bwf->isVisible()!=pcm)layoutOk=false;
+            for(const auto& pair:visibility){
+                auto* combo=pair.first;const bool expected=pair.second;
+                if(combo->isVisible()!=expected){qCritical()<<"Wrong export option visibility"<<selected<<combo->currentText();layoutOk=false;}
+                for(auto* caption:combo->parentWidget()->findChildren<QLabel*>(QString(),Qt::FindDirectChildrenOnly))
+                    if(caption->buddy()==combo&&caption->isVisible()!=expected)layoutOk=false;
+                if(!expected)continue;
+                scroll->ensureWidgetVisible(combo,0,0);
+                QApplication::processEvents();
+                const QRect inViewport(combo->mapTo(scroll->viewport(),QPoint(0,0)),combo->size());
+                if(combo->height()<qMax(30,combo->sizeHint().height())||
+                    !combo->parentWidget()->rect().contains(combo->geometry())||
+                    !scroll->viewport()->rect().contains(inViewport)){
+                    qCritical()<<"Export control clipped with Settings open:"<<open<<combo->currentText()<<combo->size()<<inViewport;
+                    layoutOk=false;
+                }
             }
         }
     }
+    mode->setCurrentIndex(oldMode);
     settingsPanel->setVisible(!settingsWereHidden);
     resize(previousSize);
     scroll->verticalScrollBar()->setValue(0);
@@ -371,11 +438,20 @@ QString Window::outputRootFor(const QString& input) const {
     return output->text().trimmed().isEmpty()?QString():QDir(output->text()).absolutePath();
 }
 void Window::updateOptions(){
-    bool pcm=mode->currentIndex()>=2;
-    layout->setEnabled(mode->currentIndex()==2);
-    presentation->setEnabled(mode->currentIndex()==3);
-    fps->setEnabled(mode->currentIndex()==1);
-    sample->setEnabled(pcm);container->setEnabled(pcm);mono->setEnabled(pcm);
+    const auto selected=static_cast<oa::Mode>(mode->currentIndex());
+    const bool pcm=selected==oa::Mode::Render||selected==oa::Mode::Channels;
+    // Hide both the control and its paired label; hidden rows leave no empty slots.
+    auto showOption=[](QComboBox* field,bool relevant){
+        field->setVisible(relevant);field->setEnabled(relevant);
+        for(auto* caption:field->parentWidget()->findChildren<QLabel*>(QString(),Qt::FindDirectChildrenOnly))
+            if(caption->buddy()==field)caption->setVisible(relevant);
+    };
+    showOption(layout,selected==oa::Mode::Render);
+    showOption(presentation,selected==oa::Mode::Channels);
+    showOption(fps,selected==oa::Mode::Damf);
+    showOption(sample,pcm);showOption(container,pcm);
+    if(auto* pcmOptions=findChild<QWidget*>("pcmExportOptions"))pcmOptions->setVisible(pcm);
+    mono->setEnabled(pcm);
     bwf->setEnabled(pcm && container->currentData().toString()=="wav");
 }
 void Window::setBusy(bool busy) {
@@ -507,8 +583,7 @@ void Window::beginInfo(){
     setRowStatus("Analysing");launch(Stage::Info,resolved(engine,"oadec"),oa::info(utf8(raw)),"Inspecting codec and Atmos metadata…");
 }
 void Window::beginDecode(){
-    QDir d(jobDir);auto target=d.filePath("master");
-    if(options.mode==oa::Mode::Render||options.mode==oa::Mode::Channels)target+="."+QString::fromStdString(options.container);
+    QDir d(jobDir);const auto target=exportTarget(d,source,options);
     reportPath=d.filePath("decode-report.json");
     try{
         auto args=oa::decode(utf8(raw),utf8(target),utf8(reportPath),utf8(d.filePath("metadata-loss.json")),utf8(codec),options);
@@ -561,7 +636,15 @@ void Window::finished(int exitCode,QProcess::ExitStatus exitStatus){
         append(QString::fromUtf8(stdoutBuffer));writeText(QDir(jobDir).filePath("source-info.txt"),stdoutBuffer);
     }
     if(last==Stage::Verify)writeText(QDir(jobDir).filePath("verify-report.json"),stdoutBuffer);
-    if(!ok){endJob(false,QString("Process exited with code %1 — see activity log").arg(exitCode));return;}
+    if(!ok){
+        if(last==Stage::Decode){
+            QStringList files;
+            for(const auto& file:QDir(jobDir).entryInfoList(QDir::Files))
+                files<<QString("%1 (%2 bytes)").arg(file.fileName()).arg(file.size());
+            append("Files present after failed export:\n"+files.join("\n"));
+        }
+        endJob(false,QString("Process exited with code %1 — see activity log").arg(exitCode));return;
+    }
     if(last==Stage::Demux){beginInfo();return;}
     if(last==Stage::Info){
         if(doVerify){setRowStatus("Verifying");launch(Stage::Verify,resolved(engine,"oadec"),{"verify",utf8(raw),"--json"},"Verifying source integrity…");}
@@ -571,14 +654,9 @@ void Window::finished(int exitCode,QProcess::ExitStatus exitStatus){
     if(last==Stage::Verify){beginDecode();return;}
     if(last==Stage::Decode){
         // Do not claim success from process exit alone: check expected artifacts.
-        QDir d(jobDir);bool exists=false;
-        if(options.mode==oa::Mode::Adm)exists=QFileInfo(d.filePath("master.wav")).size()>44;
-        else if(options.mode==oa::Mode::Damf)exists=QFileInfo(d.filePath("master.atmos")).size()>0&&QFileInfo(d.filePath("master.atmos.audio")).size()>0&&QFileInfo(d.filePath("master.atmos.metadata")).size()>0;
-        else{
-            const auto pattern=QString("master*.%1").arg(QString::fromStdString(options.container));
-            for(const auto& f:d.entryInfoList({pattern},QDir::Files))if(f.size()>0){exists=true;break;}
-        }
-        exists=exists&&QFileInfo(reportPath).size()>0;
+        QDir d(jobDir);bool exists=hasExportedAudio(d,source,options)&&QFileInfo(reportPath).size()>0;
+        if(options.mode==oa::Mode::Adm||options.mode==oa::Mode::Damf)
+            exists=exists&&QFileInfo(d.filePath("metadata-loss.json")).size()>0;
         endJob(exists,exists?(jobWarnings?"Complete — review warnings":"Complete"):"Expected output or report missing");
     }
 }
