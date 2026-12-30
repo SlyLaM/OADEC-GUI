@@ -25,6 +25,7 @@ Changes since 0.2.0. Platform packages are subject to CI validation; real-world 
 - CI tests include experimental bed reconstruction, command construction, a synthetic E-AC-3/PCM round trip, and bundled GUI/tool smoke checks.
 - Intel macOS packages continue to build only after both primary platforms succeed.
 - The Apple Silicon runner uses `macos-26` in an attempt to avoid repeated cancellations before compilation; the macOS deployment target remains 12.0.
+- Remove Qt's obsolete AGL link dependency for compatibility with the macOS 26 SDK; OpenGL remains linked.
 
 ### Known limitations
 

@@ -124,7 +124,7 @@ cmake --build build-core
 ctest --test-dir build-core --output-on-failure
 ```
 
-To reproduce the full packages, follow [the build workflow](.github/workflows/build.yml) and [the bundled-tool action](.github/actions/bundle-tools/action.yml). CI builds the pinned engines from source, checks architectures, runs tests and packages all executables. The Intel macOS job depends on successful Windows and Apple Silicon builds.
+To reproduce the full packages, follow [the build workflow](.github/workflows/build.yml) and [the bundled-tool action](.github/actions/bundle-tools/action.yml). CI builds the pinned engines from source, checks architectures, runs tests and packages all executables. The Intel macOS job depends on successful Windows and Apple Silicon builds. On macOS, the CMake configuration removes the obsolete AGL link dependency from older Qt packages (removed in the macOS 26 SDK), while preserving OpenGL.
 
 ## Post-production limitations
 
