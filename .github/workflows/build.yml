@@ -44,6 +44,8 @@ jobs:
       - name: Command tests
         run: ctest --test-dir build -C Release --output-on-failure
       - uses: ./.github/actions/bundle-tools
+      - name: Package validator regression tests
+        run: python tests/package_test.py
       - name: macOS package (includes all audio engines)
         if: runner.os == 'macOS'
         shell: bash
@@ -52,6 +54,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/package-windows.ps1
+      - name: Test delivered ZIP after relocation
+        run: python scripts/test-package.py OADEC-GUI-${{ matrix.name }}.zip ${{ matrix.name }}
       - uses: actions/upload-artifact@v4
         with:
           name: OADEC-GUI-${{ matrix.name }}
@@ -78,9 +82,13 @@ jobs:
       - name: Command tests
         run: ctest --test-dir build -C Release --output-on-failure
       - uses: ./.github/actions/bundle-tools
+      - name: Package validator regression tests
+        run: python tests/package_test.py
       - name: Intel package (includes all audio engines)
         shell: bash
         run: bash scripts/package-macos.sh macOS-x64 x86_64
+      - name: Test delivered Intel ZIP after relocation
+        run: python scripts/test-package.py OADEC-GUI-macOS-x64.zip macOS-x64
       - uses: actions/upload-artifact@v4
         with:
           name: OADEC-GUI-macOS-x64

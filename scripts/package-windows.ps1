@@ -46,5 +46,5 @@ Copy-Item README.md,CHANGELOG.md,LICENSE dist/
 Copy-Item third-party/* dist/
 Copy-Item bundled-sources dist/sources -Recurse
 New-Item -ItemType Directory -Force dist/sources/build-scripts | Out-Null
-Copy-Item scripts/build-oadec.sh,scripts/build-ffmpeg.sh,scripts/test-bundled-tools.py,scripts/package-windows.ps1,.github/actions/bundle-tools/action.yml dist/sources/build-scripts/
+Copy-Item scripts/build-oadec.sh,scripts/build-ffmpeg.sh,scripts/test-bundled-tools.py,scripts/test-package.py,scripts/package-windows.ps1,.github/actions/bundle-tools/action.yml dist/sources/build-scripts/
 Compress-Archive -Path dist/* -DestinationPath OADEC-GUI-Windows-x64.zip

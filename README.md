@@ -22,6 +22,8 @@ Open the [Build OADEC GUI workflow](https://github.com/SlyLaM/OADEC-GUI/actions/
 
 GitHub Actions wraps the packaged ZIP in an artifact download. Extract the outer archive and then the platform ZIP. The distribution ZIPs do not use password encryption.
 
+CI checks the final inner ZIP for encryption, CRC integrity and required executables, notices and engine sources. It then extracts the package into a separate directory with spaces and reruns GUI smoke checks and the silent E-AC-3/PCM round trip using those extracted tools, with development tool paths and Qt/loader environment overrides removed. A successful native CI job confirms those checks on its runner OS; macOS 12 and real-world Atmos validation require separate tests.
+
 On macOS, launch **OADEC-GUI.app** in the extracted folder. On Windows, launch **OADEC-GUI.exe** and keep the accompanying DLLs, plugins and `tools/` directory in place. The macOS application is ad-hoc signed, not Apple-notarized; use your operating system's standard application verification and approval workflow.
 
 The macOS build targets macOS 12 or later; Intel and Apple Silicon have separate native packages. Windows packages use x64 MSVC. Current platform validation is shown by the workflow badge and per-job results, not by the preview version number.
@@ -123,6 +125,8 @@ cmake -S . -B build-core -DOADEC_BUILD_GUI=OFF
 cmake --build build-core
 ctest --test-dir build-core --output-on-failure
 ```
+
+Package validator regression tests use Python 3: `python tests/package_test.py`. To test an existing distribution ZIP on its native platform, run `python scripts/test-package.py OADEC-GUI-Windows-x64.zip Windows-x64` (or use `macOS-arm64` / `macOS-x64` with the matching ZIP).
 
 To reproduce the full packages, follow [the build workflow](.github/workflows/build.yml) and [the bundled-tool action](.github/actions/bundle-tools/action.yml). CI builds the pinned engines from source, checks architectures, runs tests and packages all executables. The Intel macOS job depends on successful Windows and Apple Silicon builds. On macOS, the CMake configuration removes the obsolete AGL link dependency from older Qt packages (removed in the macOS 26 SDK), while preserving OpenGL.
 

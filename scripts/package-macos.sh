@@ -23,5 +23,5 @@ cp README.md CHANGELOG.md LICENSE dist/
 cp third-party/* dist/
 cp -R bundled-sources dist/sources
 mkdir -p dist/sources/build-scripts
-cp scripts/build-oadec.sh scripts/build-ffmpeg.sh scripts/test-bundled-tools.py scripts/package-macos.sh .github/actions/bundle-tools/action.yml dist/sources/build-scripts/
+cp scripts/build-oadec.sh scripts/build-ffmpeg.sh scripts/test-bundled-tools.py scripts/test-package.py scripts/package-macos.sh .github/actions/bundle-tools/action.yml dist/sources/build-scripts/
 ditto -c -k --keepParent dist "OADEC-GUI-$name.zip"

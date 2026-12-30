@@ -21,6 +21,8 @@ Changes since 0.2.0. Platform packages are subject to CI validation; real-world 
 
 ### Build and verification
 
+- Added checks on the final distribution ZIP: CRC integrity, no password encryption, required executables, notices and engine sources. CI extracts it into a separate path with spaces and reruns GUI checks and the silent E-AC-3/PCM round trip with development tool paths and Qt/loader overrides removed.
+- Added regression tests rejecting missing or empty payloads, encryption flags and corrupt ZIP data. Native relocated-package checks remain subject to the corresponding CI job result; these checks do not validate real-world Atmos or macOS 12 runtime compatibility.
 - Fixed the renderer-call signature and Windows patch line-ending handling.
 - CI tests include experimental bed reconstruction, command construction, a synthetic E-AC-3/PCM round trip, and bundled GUI/tool smoke checks.
 - Intel macOS packages continue to build only after both primary platforms succeed.
