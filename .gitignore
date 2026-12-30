@@ -8,3 +8,4 @@ CMakeUserPresets.json
 /_deps/
 /bundled-tools/
 /bundled-sources/
+__pycache__/
