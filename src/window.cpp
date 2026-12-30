@@ -42,14 +42,26 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
     setWindowTitle("OADEC GUI  •  0.2.0");
     setMinimumSize(860,650); resize(1080,820); setAcceptDrops(true);
     auto* central=new QWidget; setCentralWidget(central);
-    auto* root=new QVBoxLayout(central); root->setContentsMargins(20,16,20,16); root->setSpacing(10);
+    auto* outer=new QVBoxLayout(central); outer->setContentsMargins(20,16,20,16); outer->setSpacing(10);
     auto* heading=new QHBoxLayout;
     auto* name=new QLabel("OADEC"); name->setStyleSheet("font-size:29px;font-weight:700;color:#e9f3f6;");
     heading->addWidget(name);
     auto* desc=label("OBJECT AUDIO DECODER"); desc->setStyleSheet("color:#57b9d1; font-weight:600;"); heading->addWidget(desc);
     heading->addStretch(); toolsButton=new QPushButton("Tools / Settings"); heading->addWidget(toolsButton);
-    root->addLayout(heading);
+    outer->addLayout(heading);
+    // Keep the header accessible while the body scrolls on short/high-DPI displays.
+    // The content advertises its real minimum height instead of crushing controls.
+    auto* scroll=new QScrollArea;
+    scroll->setObjectName("contentScroll");
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    auto* content=new QWidget;
+    auto* root=new QVBoxLayout(content); root->setContentsMargins(0,0,0,0); root->setSpacing(10);
+    root->setSizeConstraint(QLayout::SetMinimumSize);
+    scroll->setWidget(content);
+    outer->addWidget(scroll,1);
     settingsPanel=new QGroupBox("External tools"); auto* settings=new QGridLayout(settingsPanel);
+    settingsPanel->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
     engine=new QLineEdit; ffmpeg=new QLineEdit; ffprobe=new QLineEdit;
     QSettings saved;
     engine->setText(saved.value("engine").toString()); ffmpeg->setText(saved.value("ffmpeg").toString()); ffprobe->setText(saved.value("ffprobe").toString());
@@ -61,7 +73,11 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
         connect(b,&QPushButton::clicked,this,[this,f=fields[i]]{chooseTool(f);});
     }
     root->addWidget(settingsPanel); settingsPanel->hide();
-    connect(toolsButton,&QPushButton::clicked,this,[this]{settingsPanel->setVisible(!settingsPanel->isVisible());});
+    connect(toolsButton,&QPushButton::clicked,this,[this,scroll]{
+        const bool opening=settingsPanel->isHidden();
+        settingsPanel->setVisible(opening);
+        if(opening)scroll->verticalScrollBar()->setValue(0);
+    });
 
     auto* sourceGroup=new QGroupBox("Source queue"); auto* sourceBox=new QVBoxLayout(sourceGroup);
     auto* toolbar=new QHBoxLayout; add=new QPushButton("+ Add files…"); remove=new QPushButton("Remove selected");
@@ -94,6 +110,12 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
     presentation=new QComboBox; presentation->addItem("2 — usually 7.1","2");presentation->addItem("1 — usually 5.1","1");presentation->addItem("0 — usually stereo","0");presentation->addItem("3 — spatial elements (TrueHD)","3");
     container=new QComboBox;container->addItem("WAV / RF64","wav");container->addItem("Wave64","w64");container->addItem("Core Audio CAF","caf");
     fps=new QComboBox;fps->addItems({"24","25","30"});fps->setCurrentText("25");
+    // QSS padding must fit even when the fields are disabled or space is tight.
+    for(auto* combo:{mode,layout,sample,presentation,container,fps}){
+        combo->setSizePolicy(combo->sizePolicy().horizontalPolicy(),QSizePolicy::Fixed);
+        combo->setMinimumHeight(qMax(30,combo->sizeHint().height()));
+    }
+    formatGroup->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
     mono=new QCheckBox("Split mono files"); bwf=new QCheckBox("BWF metadata");bwf->setChecked(true);
     verifyFirst=new QCheckBox("Verify source before export");
     config->addWidget(label("Export"),0,0);config->addWidget(mode,0,1,1,3);
@@ -205,7 +227,38 @@ bool Window::verifyOutputMode(){
     const bool manual=outputRootFor(sourceA)==outputRootFor(sourceB)
         && output->isEnabled() && browseOutput->isEnabled();
     sameAsSource->setChecked(original);updateOutputControls(false);
-    return automatic&&manual;
+    if(!automatic||!manual)return false;
+
+    // The packaged --smoke-test also exercises the real layout at minimum size.
+    // Opening Settings must not clip the export controls; scrolling is allowed.
+    const auto previousSize=size();
+    const bool settingsWereHidden=settingsPanel->isHidden();
+    auto* scroll=findChild<QScrollArea*>("contentScroll");
+    if(!scroll)return false;
+    resize(minimumSize());
+    show();
+    QApplication::processEvents();
+    bool layoutOk=true;
+    for(bool open:{false,true,false}){
+        if(settingsPanel->isHidden()==open)toolsButton->click();
+        QApplication::processEvents();
+        if(settingsPanel->isVisible()!=open)layoutOk=false;
+        for(auto* combo:{mode,layout,sample,presentation,container,fps}){
+            scroll->ensureWidgetVisible(combo,0,0);
+            QApplication::processEvents();
+            const QRect inViewport(combo->mapTo(scroll->viewport(),QPoint(0,0)),combo->size());
+            if(combo->height()<qMax(30,combo->sizeHint().height())||
+                !combo->parentWidget()->rect().contains(combo->geometry())||
+                !scroll->viewport()->rect().contains(inViewport)){
+                qCritical()<<"Export control clipped with Settings open:"<<open<<combo->currentText()<<combo->size()<<inViewport;
+                layoutOk=false;
+            }
+        }
+    }
+    settingsPanel->setVisible(!settingsWereHidden);
+    resize(previousSize);
+    scroll->verticalScrollBar()->setValue(0);
+    return layoutOk;
 }
 void Window::saveSettings(){
     QSettings s;s.setValue("engine",engine->text());s.setValue("ffmpeg",ffmpeg->text());s.setValue("ffprobe",ffprobe->text());
