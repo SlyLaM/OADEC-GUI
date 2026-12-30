@@ -68,6 +68,26 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "integrity failure"):
             package_check.check_archive(self.archive, "Windows-x64")
 
+    def test_macos_offscreen_plugin_is_required(self):
+        app = "dist/OADEC-GUI.app/Contents/"
+        names = [app + "MacOS/OADEC-GUI", app + "Info.plist",
+                 app + "PlugIns/platforms/libqcocoa.dylib", app + "Resources/qt.conf"]
+        names += [app + "Helpers/" + name for name in ("oadec", "ffmpeg", "ffprobe")]
+        names += ["dist/" + name for name in ("README.md", "CHANGELOG.md", "LICENSE", "NOTICE.md",
+                  "LGPL-3.0.txt", "sources/OADEC-LICENSE",
+                  "sources/oadec-0.22.0-corresponding-source.tar.gz",
+                  "sources/oadec-0.22.0-experimental-bed.patch", "sources/ffmpeg-8.0.3.tar.gz",
+                  "sources/ffmpeg-build-config.txt")]
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            for name in names:
+                archive.writestr(name, b"fixture payload")
+        with self.assertRaises(KeyError):
+            package_check.check_archive(self.archive, "macOS-arm64")
+        with zipfile.ZipFile(self.archive, "a") as archive:
+            archive.writestr(app + "PlugIns/platforms/libqoffscreen.dylib", b"fixture payload")
+        for platform in ("macOS-arm64", "macOS-x64"):
+            package_check.check_archive(self.archive, platform)
+
 
 if __name__ == "__main__":
     unittest.main()

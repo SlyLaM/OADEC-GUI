@@ -24,6 +24,8 @@ GitHub Actions wraps the packaged ZIP in an artifact download. Extract the outer
 
 CI checks the final inner ZIP for encryption, CRC integrity and required executables, notices and engine sources. It then extracts the package into a separate directory with spaces and reruns GUI smoke checks and the silent E-AC-3/PCM round trip using those extracted tools, with development tool paths and Qt/loader environment overrides removed. A successful native CI job confirms those checks on its runner OS; macOS 12 and real-world Atmos validation require separate tests.
 
+The Qt offscreen plugin used by smoke checks is included in both macOS and Windows packages, so these checks can run independently of a development Qt installation.
+
 On macOS, launch **OADEC-GUI.app** in the extracted folder. On Windows, launch **OADEC-GUI.exe** and keep the accompanying DLLs, plugins and `tools/` directory in place. The macOS application is ad-hoc signed, not Apple-notarized; use your operating system's standard application verification and approval workflow.
 
 The macOS build targets macOS 12 or later; Intel and Apple Silicon have separate native packages. Windows packages use x64 MSVC. Current platform validation is shown by the workflow badge and per-job results, not by the preview version number.

@@ -5,7 +5,12 @@ arch="${2:?architecture missing}"
 app=dist/OADEC-GUI.app
 mkdir -p dist
 cp -R build/OADEC-GUI.app dist/
-macdeployqt "$app"
+# macdeployqt normally deploys Cocoa only. The smoke tests must use an
+# app-local offscreen plugin instead of QT_PLUGIN_PATH from install-qt-action.
+offscreen="$app/Contents/PlugIns/platforms/libqoffscreen.dylib"
+mkdir -p "$(dirname "$offscreen")"
+cp "${QT_ROOT_DIR:?Qt root missing}/plugins/platforms/libqoffscreen.dylib" "$offscreen"
+macdeployqt "$app" "-executable=$offscreen"
 mkdir -p "$app/Contents/Helpers"
 for tool in oadec ffmpeg ffprobe; do
     cp bundled-tools/"$tool" "$app/Contents/Helpers/"

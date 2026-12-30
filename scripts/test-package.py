@@ -13,6 +13,9 @@ def check_archive(archive, platform):
     app = prefix + "OADEC-GUI.app/Contents/"
     if platform.startswith("macOS-"):
         required = [app + "MacOS/OADEC-GUI", app + "Info.plist"]
+        required += [app + "PlugIns/platforms/" + name
+                     for name in ("libqcocoa.dylib", "libqoffscreen.dylib")]
+        required += [app + "Resources/qt.conf"]
         required += [app + "Helpers/" + name for name in ("oadec", "ffmpeg", "ffprobe")]
     elif platform == "Windows-x64":
         required = ["OADEC-GUI.exe", "platforms/qwindows.dll", "platforms/qoffscreen.dll",
