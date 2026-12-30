@@ -8,8 +8,14 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QKeyEvent>
+#include <QShortcut>
+#include <QPersistentModelIndex>
 #include <algorithm>
 #include <exception>
+#include <functional>
+#include <initializer_list>
+#include <utility>
 
 namespace {
 constexpr int CodecRole=Qt::UserRole+1, DurationRole=Qt::UserRole+2;
@@ -37,6 +43,68 @@ QLabel* label(const QString& s) {
 QTableWidgetItem* cell(const QString& s) {
     auto* i=new QTableWidgetItem(s); i->setFlags(i->flags() & ~Qt::ItemIsEditable); return i;
 }
+enum QueueColumn { SourceColumn, RemoveColumn, StreamColumn, StatusColumn, QueueColumnCount };
+class SourceQueue final : public QTableWidget {
+public:
+    explicit SourceQueue(std::function<void()> changed):QTableWidget(0,QueueColumnCount),changed(std::move(changed)) {
+        setHorizontalHeaderLabels({"Source","","Audio stream","Status"});
+        horizontalHeader()->setSectionResizeMode(SourceColumn,QHeaderView::Stretch);
+        horizontalHeader()->setSectionResizeMode(RemoveColumn,QHeaderView::Fixed);
+        horizontalHeader()->resizeSection(RemoveColumn,34);
+        horizontalHeader()->setSectionResizeMode(StreamColumn,QHeaderView::Stretch);
+        horizontalHeader()->setSectionResizeMode(StatusColumn,QHeaderView::ResizeToContents);
+        verticalHeader()->hide();
+        setSelectionBehavior(QAbstractItemView::SelectRows);
+        setSelectionMode(QAbstractItemView::ExtendedSelection);
+        setAlternatingRowColors(true);setEditTriggers(QAbstractItemView::NoEditTriggers);
+        setMinimumHeight(160);
+        for(auto key:{Qt::Key_Backspace,Qt::Key_Delete}){
+            auto* shortcut=new QShortcut(QKeySequence(key),this);
+            shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+            shortcut->setAutoRepeat(false);
+            connect(shortcut,&QShortcut::activated,this,[this]{
+                if(!QApplication::activePopupWidget())removeSelection();
+            });
+        }
+    }
+    int appendSource(const QFileInfo& file){
+        const int r=rowCount();insertRow(r);setRowHeight(r,36);
+        auto* f=cell(file.fileName());f->setData(Qt::UserRole,file.absoluteFilePath());f->setToolTip(file.absoluteFilePath());setItem(r,SourceColumn,f);
+        auto* combo=new QComboBox;setCellWidget(r,StreamColumn,combo);setItem(r,StatusColumn,cell("Pending"));
+        auto* holder=new QWidget;auto* box=new QHBoxLayout(holder);box->setContentsMargins(0,0,0,0);
+        auto* cross=new QToolButton;cross->setText("×");cross->setObjectName("removeSource");
+        cross->setToolTip("Remove this file from the queue");cross->setAccessibleName("Remove "+file.fileName());
+        cross->setFocusPolicy(Qt::NoFocus);cross->setFixedSize(26,26);cross->setAutoRaise(true);
+        cross->setStyleSheet("QToolButton { color:#9faeba; font-size:20px; border:0; } QToolButton:hover { color:#ffc0c0; background:#343b43; border-radius:4px; } QToolButton:disabled { color:#55616b; }");
+        box->addWidget(cross,0,Qt::AlignCenter);setCellWidget(r,RemoveColumn,holder);
+        // Persistent indices track surviving files when preceding rows are removed.
+        const QPersistentModelIndex index(model()->index(r,SourceColumn));
+        connect(cross,&QToolButton::clicked,this,[this,index]{
+            if(!isEnabled()||!index.isValid())return;
+            removeRow(index.row());changed();
+        });
+        return r;
+    }
+    void removeSelection(){
+        if(!isEnabled())return; // row indices must stay stable during probing/decoding
+        QList<int> rows;
+        for(const auto& index:selectionModel()->selectedRows(SourceColumn))rows.append(index.row());
+        if(rows.isEmpty())return;
+        std::sort(rows.begin(),rows.end(),std::greater<int>());
+        for(int r:rows)removeRow(r);
+        changed();
+    }
+protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        if(event->modifiers()==Qt::NoModifier&&(event->key()==Qt::Key_Backspace||event->key()==Qt::Key_Delete)){
+            if(!event->isAutoRepeat()&&!QApplication::activePopupWidget())removeSelection();
+            event->accept();return;
+        }
+        QTableWidget::keyPressEvent(event);
+    }
+private:
+    std::function<void()> changed;
+};
 }
 Window::Window(QWidget* parent):QMainWindow(parent) {
     setWindowTitle("OADEC GUI  •  0.2.0");
@@ -83,24 +151,13 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
     auto* toolbar=new QHBoxLayout; add=new QPushButton("+ Add files…"); remove=new QPushButton("Remove selected");
     toolbar->addWidget(add); toolbar->addWidget(remove); toolbar->addStretch(); toolbar->addWidget(label("Drop audio or video files here"));
     sourceBox->addLayout(toolbar);
-    table=new QTableWidget(0,3); table->setHorizontalHeaderLabels({"Source","Audio stream","Status"});
-    table->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
-    table->verticalHeader()->hide(); table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setAlternatingRowColors(true); table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setMinimumHeight(160); sourceBox->addWidget(table);
+    auto* queue=new SourceQueue([this]{setBusy(false);});table=queue;sourceBox->addWidget(table);
     detail=label("Choose a stream per file. Atmos is confirmed by oadec before export.");
     detail->setWordWrap(true); sourceBox->addWidget(detail); root->addWidget(sourceGroup,2);
     connect(add,&QPushButton::clicked,this,[this]{
         addFiles(QFileDialog::getOpenFileNames(this,"Add audio / video",{}, "Media (*.thd *.truehd *.ec3 *.eac3 *.ac3 *.mlp *.mkv *.mka *.mp4 *.m4a *.mov *.m2ts *.ts *.avi);;All files (*)"));
     });
-    connect(remove,&QPushButton::clicked,this,[this]{
-        auto rows=table->selectionModel()->selectedRows();
-        std::sort(rows.begin(),rows.end(),[](auto a,auto b){return a.row()>b.row();});
-        for(const auto& i:rows) table->removeRow(i.row());
-        setBusy(false);
-    });
+    connect(remove,&QPushButton::clicked,queue,&SourceQueue::removeSelection);
 
     auto* formatGroup=new QGroupBox("Export configuration"); auto* config=new QGridLayout(formatGroup);
     mode=new QComboBox;
@@ -150,8 +207,8 @@ Window::Window(QWidget* parent):QMainWindow(parent) {
         QString selected;
         if(sameAsSource->isChecked()){
             int r=table->currentRow();if(r<0 && table->rowCount()>0)r=0;
-            if(r<0 || !table->item(r,0)){QMessageBox::information(this,"No source selected","Add or select a source file first.");return;}
-            selected=table->item(r,0)->data(Qt::UserRole).toString();
+            if(r<0 || !table->item(r,SourceColumn)){QMessageBox::information(this,"No source selected","Add or select a source file first.");return;}
+            selected=table->item(r,SourceColumn)->data(Qt::UserRole).toString();
         }
         auto dir=outputRootFor(selected);
         if(!dir.isEmpty()&&QDir(dir).exists())QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
@@ -258,7 +315,46 @@ bool Window::verifyOutputMode(){
     settingsPanel->setVisible(!settingsWereHidden);
     resize(previousSize);
     scroll->verticalScrollBar()->setValue(0);
-    return layoutOk;
+    if(!layoutOk)return false;
+
+    // Exercise both keyboard keys and a row's remove button, without probing media.
+    auto* queue=static_cast<SourceQueue*>(table);
+    QStringList fixtures;
+    for(int i=0;i<5;i++){
+        const auto path=dir.filePath(QString("queue-%1.ec3").arg(i));
+        QFile fixture(path);
+        if(!fixture.open(QIODevice::WriteOnly)||fixture.write("fixture")!=7)return false;
+        fixture.close();const QFileInfo info(path);fixtures<<info.absoluteFilePath();queue->appendSource(info);
+    }
+    setBusy(false);
+    auto selectRows=[this](std::initializer_list<int> rows){
+        table->setFocus();table->clearSelection();
+        for(int r:rows)table->selectionModel()->select(table->model()->index(r,SourceColumn),QItemSelectionModel::Select|QItemSelectionModel::Rows);
+    };
+    auto pressKey=[this](Qt::Key key){
+        QKeyEvent event(QEvent::KeyPress,key,Qt::NoModifier);QApplication::sendEvent(table,&event);
+    };
+    auto remaining=[this]{
+        QStringList paths;
+        for(int r=0;r<table->rowCount();r++)paths<<table->item(r,SourceColumn)->data(Qt::UserRole).toString();
+        return paths;
+    };
+    selectRows({0,2});
+    setBusy(true);queue->removeSelection();
+    if(remaining()!=fixtures){qCritical()<<"Queue changed while processing";return false;}
+    setBusy(false);selectRows({0,2});pressKey(Qt::Key_Delete);
+    if(remaining()!=QStringList{fixtures[1],fixtures[3],fixtures[4]}){qCritical()<<"Delete did not remove selected sources";return false;}
+    selectRows({0,2});
+    auto* holder=table->cellWidget(1,RemoveColumn);
+    auto* cross=holder?holder->findChild<QToolButton*>("removeSource"):nullptr;
+    if(!cross)return false;
+    cross->click();
+    if(remaining()!=QStringList{fixtures[1],fixtures[4]}){qCritical()<<"Row removal affected the wrong source";return false;}
+    selectRows({0,1});pressKey(Qt::Key_Backspace);
+    if(table->rowCount()!=0||start->isEnabled()){qCritical()<<"Backspace did not clear selected sources";return false;}
+    for(const auto& path:fixtures)if(!QFile::exists(path)){qCritical()<<"Source file removed from disk";return false;}
+    qInfo()<<"Source queue Delete, Backspace and row removal checks passed";
+    return true;
 }
 void Window::saveSettings(){
     QSettings s;s.setValue("engine",engine->text());s.setValue("ffmpeg",ffmpeg->text());s.setValue("ffprobe",ffprobe->text());
@@ -310,11 +406,9 @@ void Window::addFiles(const QStringList& paths){
     for(const auto& p:paths){
         QFileInfo fi(p);if(!fi.isFile())continue;
         bool exists=false;
-        for(int r=0;r<table->rowCount();r++)if(table->item(r,0)->data(Qt::UserRole).toString()==fi.absoluteFilePath()){exists=true;break;}
+        for(int r=0;r<table->rowCount();r++)if(table->item(r,SourceColumn)->data(Qt::UserRole).toString()==fi.absoluteFilePath()){exists=true;break;}
         if(exists)continue;
-        int r=table->rowCount();table->insertRow(r);table->setRowHeight(r,36);
-        auto* f=cell(fi.fileName());f->setData(Qt::UserRole,fi.absoluteFilePath());f->setToolTip(fi.absoluteFilePath());table->setItem(r,0,f);
-        auto* combo=new QComboBox;table->setCellWidget(r,1,combo);table->setItem(r,2,cell("Pending"));
+        const int r=static_cast<SourceQueue*>(table)->appendSource(fi);
         // Inspect raw tracks with ffprobe too when available; fall back to direct decoding for elementary streams.
         probes.enqueue(r);
     }
@@ -325,7 +419,7 @@ void Window::nextProbe(){
         while(!probes.isEmpty()){row=probes.dequeue();setRowStatus("Not scanned");}
         stage=Stage::Idle;row=-1;stopping=false;status->setText("Ready");progress->setRange(0,100);progress->setValue(0);setBusy(false);return;
     }
-    row=probes.dequeue();source=table->item(row,0)->data(Qt::UserRole).toString();
+    row=probes.dequeue();source=table->item(row,SourceColumn)->data(Qt::UserRole).toString();
     auto p=resolved(ffprobe,"ffprobe");
     if(p.isEmpty()){
         stdoutBuffer.clear();setupTracks();QTimer::singleShot(0,this,&Window::nextProbe);return;
@@ -333,7 +427,7 @@ void Window::nextProbe(){
     setRowStatus("Scanning");launch(Stage::Probe,p,oa::probe(utf8(source)),"Scanning audio streams…");
 }
 void Window::setupTracks(){
-    auto* combo=qobject_cast<QComboBox*>(table->cellWidget(row,1));
+    auto* combo=qobject_cast<QComboBox*>(table->cellWidget(row,StreamColumn));
     combo->clear();
     QJsonObject j=QJsonDocument::fromJson(stdoutBuffer).object();
     double fileDuration=number(j.value("format").toObject().value("duration"));
@@ -367,7 +461,7 @@ void Window::startBatch(){
     options.sample=utf8(sample->currentData().toString());options.presentation=utf8(presentation->currentData().toString());options.container=utf8(container->currentData().toString());
     options.fps=utf8(fps->currentText());options.mono=mono->isChecked();options.bwf=bwf->isChecked();doVerify=verifyFirst->isChecked();
     jobs.clear();for(int r=0;r<table->rowCount();r++){
-        auto* c=qobject_cast<QComboBox*>(table->cellWidget(r,1));if(c&&c->count()>0)jobs.enqueue(r);
+        auto* c=qobject_cast<QComboBox*>(table->cellWidget(r,StreamColumn));if(c&&c->count()>0)jobs.enqueue(r);
     }
     if(jobs.isEmpty()){QMessageBox::information(this,"No sources","Add at least one supported source.");return;}
     saveSettings();totalJobs=jobs.size();completed=failed=0;batch=true;stopping=false;setBusy(true);nextJob();
@@ -393,8 +487,8 @@ void Window::nextJob(){
         while(!jobs.isEmpty()){row=jobs.dequeue();setRowStatus("Skipped");}
         batch=false;stopping=false;stage=Stage::Idle;row=-1;status->setText(message);progress->setRange(0,100);progress->setValue(completed+failed==totalJobs?100:0);setBusy(false);return;
     }
-    row=jobs.dequeue();source=table->item(row,0)->data(Qt::UserRole).toString();
-    auto* c=qobject_cast<QComboBox*>(table->cellWidget(row,1));codec=c->currentData(CodecRole).toString();
+    row=jobs.dequeue();source=table->item(row,SourceColumn)->data(Qt::UserRole).toString();
+    auto* c=qobject_cast<QComboBox*>(table->cellWidget(row,StreamColumn));codec=c->currentData(CodecRole).toString();
     stream=c->currentData().toInt();duration=c->currentData(DurationRole).toDouble();
     jobLog.clear();jobWarnings=false;jobDir.clear();raw.clear();staging.reset();reportPath.clear();
     append("\n--- "+source+" ---");
@@ -501,7 +595,7 @@ void Window::endJob(bool success,const QString& message){
         writeText(QDir(jobDir).filePath("activity.log"),jobLog.toUtf8());
         if(success)QFile::remove(QDir(jobDir).filePath("INCOMPLETE.txt"));
         else writeText(QDir(jobDir).filePath("INCOMPLETE.txt"),message.toUtf8());
-        if(auto* item=table->item(row,2))item->setToolTip(jobDir+"\n"+message);
+        if(auto* item=table->item(row,StatusColumn))item->setToolTip(jobDir+"\n"+message);
     }
     staging.reset();stage=Stage::Idle;
     QTimer::singleShot(0,this,&Window::nextJob);
@@ -511,7 +605,7 @@ void Window::stop(){
     stopping=true;cancel->setEnabled(false);status->setText("Stopping…");
     if(process.state()!=QProcess::NotRunning){process.terminate();QTimer::singleShot(1500,this,[this]{if(stopping&&process.state()!=QProcess::NotRunning)process.kill();});}
 }
-void Window::setRowStatus(const QString& message){if(row>=0&&row<table->rowCount())if(auto* i=table->item(row,2))i->setText(message);}
+void Window::setRowStatus(const QString& message){if(row>=0&&row<table->rowCount())if(auto* i=table->item(row,StatusColumn))i->setText(message);}
 void Window::append(const QString& text){
     if(text.isEmpty())return;
     log->appendPlainText(text);
